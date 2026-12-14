@@ -1,6 +1,6 @@
 {
   "name": "@kesike/reminder-dsh",
-  "version": "0.2.2",
+  "version": "0.2.5",
   "description": "Windows completion and approval toasts, quick replies, and an optional taskbar badge for DeepSeek Harness · DSH 的 Windows 完成与审批通知、通知内回复和可选任务栏角标",
   "type": "module",
   "main": "lib/index.js",
@@ -29,8 +29,8 @@
     "test:taskbar": "node scripts/test-taskbar.js"
   },
   "engines": {
-    "node": ">=24.9.0",
-    "dsh": ">=0.2.2-rc.1 <0.3.0"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": ">=0.2.2-rc.1 <0.4.0"
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "3.19.0"
@@ -60,15 +60,16 @@
   ],
   "license": "MIT",
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/cordis-plugin-loader": "1.1.0",
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.1",
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/cordis-plugin-loader": "1.2.0",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.2",
+    "esbuild": "0.28.2",
     "playwright-core": "1.65.0",
-    "react": "18.3.1",
-    "react-dom": "18.3.1"
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.1 <0.3.0"
+    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.1 <0.4.0"
   },
   "displayName": "DSH reminders",
   "homepage": "https://github.com/KeS1Ke/reminder-dsh#readme",

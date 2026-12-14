@@ -1,7 +1,32 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
 import { chromium } from 'playwright-core'
+
+// React 19 no longer publishes UMD builds, so bundle React and react-dom/client for the page in memory.
+async function bundleReactForPage() {
+  const result = await build({
+    stdin: {
+      contents: [
+        "import * as React from 'react'",
+        "import * as ReactDOMClient from 'react-dom/client'",
+        'window.React = React',
+        'window.ReactDOM = ReactDOMClient',
+      ].join('\n'),
+      loader: 'js',
+      resolveDir: fileURLToPath(new URL('..', import.meta.url)),
+      sourcefile: 'react-browser-entry.js',
+    },
+    bundle: true,
+    write: false,
+    format: 'iife',
+    platform: 'browser',
+    define: { 'process.env.NODE_ENV': '"development"' },
+    logLevel: 'silent',
+  })
+  return result.outputFiles[0].text
+}
 
 const executablePath = process.env.CHROMIUM_PATH ?? [
   '/usr/bin/chromium', '/usr/bin/google-chrome',
@@ -9,6 +34,7 @@ const executablePath = process.env.CHROMIUM_PATH ?? [
 ].find(existsSync)
 if (!executablePath) throw new Error('Set CHROMIUM_PATH to an installed Chromium or Chrome executable')
 
+const reactBundle = await bundleReactForPage()
 const browser = await chromium.launch({ executablePath, headless: true, args: ['--no-sandbox'] })
 try {
   const page = await browser.newPage({ viewport: { width: 960, height: 900 } })
@@ -101,9 +127,7 @@ try {
     </html>
   `)
 
-  for (const script of ['react/umd/react.development.js', 'react-dom/umd/react-dom.development.js']) {
-    await page.addScriptTag({ path: fileURLToPath(new URL('../node_modules/' + script, import.meta.url)) })
-  }
+  await page.addScriptTag({ content: reactBundle })
   await page.evaluate(() => {
     window.__ModuleLoader__ = { load: entry => { window.pluginEntry = entry } }
   })

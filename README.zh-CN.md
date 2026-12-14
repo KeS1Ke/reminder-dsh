@@ -6,7 +6,7 @@
 
 ## 安装或更新
 
-需要 Windows 10/11 本机交互式桌面会话、Node.js 24.9.0+ 和 DSH `>=0.2.2-rc.1 <0.3.0`。系统通知和任务栏角标均使用自带的原生 Rust 辅助程序 `dsh-reminder-helper.exe`（win32-x64），无需 PowerShell 7（`pwsh.exe`）或运行时编译 C#。提醒在 DSH 后端所在的 Windows 机器上出现。
+需要 Windows 10/11 本机交互式桌面会话、Node.js `^24.22.3 || >=26.13.1` 和 DSH `>=0.2.2-rc.1 <0.4.0`。系统通知和任务栏角标均使用自带的原生 Rust 辅助程序 `dsh-reminder-helper.exe`（win32-x64），无需 PowerShell 7（`pwsh.exe`）或运行时编译 C#。提醒在 DSH 后端所在的 Windows 机器上出现。
 
 ```powershell
 dsh plugin --profile desktop add @kesike/reminder-dsh
@@ -64,5 +64,7 @@ npm pack --dry-run
 ```
 
 在 Windows 上用 `npm run test:popup` 发送测试通知，或用 `npm run test:taskbar -- "窗口标题"` 检查角标。可通过 `DSH_REMINDER_HELPER_PATH` 指定自定义的 `dsh-reminder-helper.exe`，设置页浏览器测试可通过 `CHROMIUM_PATH` 指定 Chromium。
+
+设置页浏览器测试用 esbuild（仅该测试使用的 devDependency，不是运行时依赖）在内存中打包 React 和 `react-dom/client`，因为 React 19 不再提供 UMD 构建。
 
 插件代码采用 [MIT](https://github.com/KeS1Ke/reminder-dsh/blob/main/LICENSE) 许可证，图标来源及许可见 [资源说明](https://github.com/KeS1Ke/reminder-dsh/blob/main/assets/README.md)。

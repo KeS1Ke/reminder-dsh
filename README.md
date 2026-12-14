@@ -8,7 +8,7 @@ DeepSeek Harness 的 Windows 提醒插件。完成和审批通知以会话标题
 
 ## Install or update / 安装或更新
 
-Requirements are Windows 10 or 11 with an interactive desktop session, Node.js 24.9.0 or later, and DSH `>=0.2.2-rc.1 <0.3.0`. Both system notifications and the taskbar badge use the bundled native Rust helper (`dsh-reminder-helper.exe`, `win32-x64`) — no PowerShell 7 (`pwsh.exe`) or runtime C# compilation is required. Both run on the machine hosting the DSH backend.
+Requirements are Windows 10 or 11 with an interactive desktop session, Node.js `^24.22.3 || >=26.13.1`, and DSH `>=0.2.2-rc.1 <0.4.0`. Both system notifications and the taskbar badge use the bundled native Rust helper (`dsh-reminder-helper.exe`, `win32-x64`) — no PowerShell 7 (`pwsh.exe`) or runtime C# compilation is required. Both run on the machine hosting the DSH backend.
 
 ```powershell
 dsh plugin --profile desktop add @kesike/reminder-dsh
@@ -68,5 +68,7 @@ npm pack --dry-run
 ```
 
 Use `npm run test:popup` for a sample Windows toast and `npm run test:taskbar -- "window title"` for a native badge check. Set `DSH_REMINDER_HELPER_PATH` to test a custom `dsh-reminder-helper.exe` build, or `CHROMIUM_PATH` if the settings test needs a specific Chromium executable.
+
+The settings UI browser test bundles React and `react-dom/client` in memory with esbuild (a devDependency used only by that test, not at runtime) because React 19 no longer ships UMD builds.
 
 Source and icon licensing are available in the [repository](https://github.com/KeS1Ke/reminder-dsh). The plugin is distributed under [MIT](https://github.com/KeS1Ke/reminder-dsh/blob/main/LICENSE).
