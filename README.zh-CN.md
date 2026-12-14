@@ -4,15 +4,24 @@
 
 [English](https://github.com/KeS1Ke/reminder-dsh/blob/main/README.md) · [npm](https://www.npmjs.com/package/@kesike/reminder-dsh)
 
+## 0.2.5 更新内容
+
+0.2.5 是针对 DSH 0.3 的兼容性更新，提醒功能保持不变。
+
+- DSH 兼容范围扩至 `>=0.2.2-rc.1 <0.4.0`，已在 DSH `0.3.0-rc.2` 上验证。
+- Node.js 要求与 DSH 0.3 对齐：`^24.22.3 || >=26.13.1`。
+- 测试栈升级到 Cordis 4.2、Cordis Loader 1.2、`@deepseek-ai/dsh-llm` 0.3.0-rc.2 和 React 19.3.1；由于 React 19 不再发布 UMD 构建，设置页浏览器测试改用 esbuild 在内存中打包 React 和 `react-dom/client`。
+- npm 包包含预编译的 Windows x64 Rust 辅助程序，通过 npm 安装无需 Rust 工具链，也无需另行下载 helper。
+
 ## 安装或更新
 
-需要 Windows 10/11 本机交互式桌面会话、Node.js `^24.22.3 || >=26.13.1` 和 DSH `>=0.2.2-rc.1 <0.4.0`。系统通知和任务栏角标均使用自带的原生 Rust 辅助程序 `dsh-reminder-helper.exe`（win32-x64），无需 PowerShell 7（`pwsh.exe`）或运行时编译 C#。提醒在 DSH 后端所在的 Windows 机器上出现。
+需要 Windows 10/11 本机交互式桌面会话、Node.js `^24.22.3 || >=26.13.1` 和 DSH `>=0.2.2-rc.1 <0.4.0`（已在 DSH `0.3.0-rc.2` 上验证）。npm 包已内置 Windows x64 原生 Rust 辅助程序 `dsh-reminder-helper.exe`，无需 PowerShell 7（`pwsh.exe`）、Rust 工具链或运行时编译 C#。提醒在 DSH 后端所在的 Windows 机器上出现。
 
 ```powershell
 dsh plugin --profile desktop add @kesike/reminder-dsh
 ```
 
-安装或更新后完全退出并重新打开 DSH Desktop。Web 版请使用实际运行 Windows 后端的 profile，例如 `dsh plugin --profile web add @kesike/reminder-dsh`，然后重启该后端。也可把命令里的包名换成 `github:KeS1Ke/reminder-dsh` 从 GitHub 安装；若从源码安装且无对应版本的预编译 Release 二进制，请在 Windows 上先编译 `native/Cargo.toml` 或通过 `DSH_REMINDER_HELPER_PATH` 指定 `dsh-reminder-helper.exe`。
+安装或更新后完全退出并重新打开 DSH Desktop。Web 版请使用实际运行 Windows 后端的 profile，例如 `dsh plugin --profile web add @kesike/reminder-dsh`，然后重启该后端。GitHub 源码安装不包含预编译 helper；请在 Windows 上编译 `native/Cargo.toml`（运行时会查找 `native/target/release/dsh-reminder-helper.exe`），或通过 `DSH_REMINDER_HELPER_PATH` 指定编译后的 `dsh-reminder-helper.exe`。
 
 ## 设置提醒方式
 
@@ -40,7 +49,7 @@ dsh plugin --profile desktop add @kesike/reminder-dsh
 
 ## 点击通知返回会话
 
-点击完成或审批通知正文会请求打开原会话。后端保留最近一次点击，等前台 DSH 界面确认接收。0.2.2 修复了通知激活器继承 Electron Node 模式变量、导致 `dsh://open` 无法正常唤起桌面版的问题。
+点击完成或审批通知正文会请求打开原会话。后端保留最近一次点击，等前台 DSH 界面确认接收。通知激活器会清除继承的 Electron Node 模式变量，确保 `dsh://open` 以 GUI 模式启动桌面版。
 
 实际点击仍可能遇到 Windows 回调未送达或窗口未置前。如果没有跳转，请打开 DSH，按通知显示的会话标题找到原会话。更新或重启后请使用新生成的通知，旧通知的跳转和交互入口可能随原后端退出而失效。
 
@@ -66,5 +75,7 @@ npm pack --dry-run
 在 Windows 上用 `npm run test:popup` 发送测试通知，或用 `npm run test:taskbar -- "窗口标题"` 检查角标。可通过 `DSH_REMINDER_HELPER_PATH` 指定自定义的 `dsh-reminder-helper.exe`，设置页浏览器测试可通过 `CHROMIUM_PATH` 指定 Chromium。
 
 设置页浏览器测试用 esbuild（仅该测试使用的 devDependency，不是运行时依赖）在内存中打包 React 和 `react-dom/client`，因为 React 19 不再提供 UMD 构建。
+
+发布前请编译 Rust helper 并放到 `bin/dsh-reminder-helper.exe`；`npm publish` 会运行 `scripts/prepublish.js`，缺少该文件时会直接失败。`publishConfig` 已指向 `https://registry.npmjs.org/`。
 
 插件代码采用 [MIT](https://github.com/KeS1Ke/reminder-dsh/blob/main/LICENSE) 许可证，图标来源及许可见 [资源说明](https://github.com/KeS1Ke/reminder-dsh/blob/main/assets/README.md)。

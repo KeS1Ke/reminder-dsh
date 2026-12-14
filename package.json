@@ -19,10 +19,12 @@
     "LICENSE",
     "lib",
     "README.zh-CN.md",
-    "example.patch.yml"
+    "example.patch.yml",
+    "bin"
   ],
   "scripts": {
     "postinstall": "node scripts/postinstall.js",
+    "prepublishOnly": "node scripts/prepublish.js",
     "test": "node --test test/*.test.js",
     "test:popup": "node scripts/test-popup.js",
     "test:settings-ui": "node test/settings.browser.js",
@@ -70,6 +72,10 @@
   },
   "peerDependencies": {
     "@deepseek-ai/dsh-llm": ">=0.2.2-rc.1 <0.4.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   },
   "displayName": "DSH reminders",
   "homepage": "https://github.com/KeS1Ke/reminder-dsh#readme",

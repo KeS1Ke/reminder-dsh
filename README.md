@@ -6,17 +6,26 @@ DeepSeek Harness 的 Windows 提醒插件。完成和审批通知以会话标题
 
 [简体中文安装与使用说明](https://github.com/KeS1Ke/reminder-dsh/blob/main/README.zh-CN.md) · [npm package](https://www.npmjs.com/package/@kesike/reminder-dsh)
 
+## What's new in 0.2.5
+
+0.2.5 is a compatibility release for DSH 0.3; notification behavior is unchanged.
+
+- DSH compatibility now covers `>=0.2.2-rc.1 <0.4.0`, verified with DSH `0.3.0-rc.2`.
+- The Node.js requirement matches DSH 0.3: `^24.22.3 || >=26.13.1`.
+- The test stack is updated to Cordis 4.2, Cordis Loader 1.2, `@deepseek-ai/dsh-llm` 0.3.0-rc.2, and React 19.3.1. Because React 19 no longer publishes UMD builds, the settings UI browser test bundles React and `react-dom/client` in memory with esbuild.
+- The npm package includes the prebuilt Windows x64 Rust helper, so npm installations need no Rust toolchain or separate helper download.
+
 ## Install or update / 安装或更新
 
-Requirements are Windows 10 or 11 with an interactive desktop session, Node.js `^24.22.3 || >=26.13.1`, and DSH `>=0.2.2-rc.1 <0.4.0`. Both system notifications and the taskbar badge use the bundled native Rust helper (`dsh-reminder-helper.exe`, `win32-x64`) — no PowerShell 7 (`pwsh.exe`) or runtime C# compilation is required. Both run on the machine hosting the DSH backend.
+Requirements are Windows 10 or 11 with an interactive desktop session, Node.js `^24.22.3 || >=26.13.1`, and DSH `>=0.2.2-rc.1 <0.4.0` (tested with DSH `0.3.0-rc.2`). The npm package includes the prebuilt Windows x64 native Rust helper (`dsh-reminder-helper.exe`) — no PowerShell 7 (`pwsh.exe`), Rust toolchain, or runtime C# compilation is required. Both system notifications and the taskbar badge run on the machine hosting the DSH backend.
 
 ```powershell
 dsh plugin --profile desktop add @kesike/reminder-dsh
 ```
 
-Restart DSH Desktop after installation or an update. For DSH Web, use the profile that runs your Windows backend, for example `dsh plugin --profile web add @kesike/reminder-dsh`, then restart that backend. For a GitHub install, use `github:KeS1Ke/reminder-dsh` in place of the npm package name. When installing from source on Windows without a prebuilt release binary, build `native/Cargo.toml` or set `DSH_REMINDER_HELPER_PATH` to your compiled `dsh-reminder-helper.exe`.
+Restart DSH Desktop after installation or an update. For DSH Web, use the profile that runs your Windows backend, for example `dsh plugin --profile web add @kesike/reminder-dsh`, then restart that backend. A GitHub source install does not include the prebuilt helper; on Windows, build `native/Cargo.toml` (the runtime looks for `native/target/release/dsh-reminder-helper.exe`) or set `DSH_REMINDER_HELPER_PATH` to your compiled binary.
 
-桌面版执行上面的命令后重启 DSH。Web 版请把 `desktop` 换成实际运行 Windows 后端的 profile。系统通知与任务栏角标统一由原生 Rust 辅助程序 `dsh-reminder-helper.exe` 提供，无需安装 PowerShell 7 或运行时编译 C#。
+桌面版执行上面的命令后重启 DSH。Web 版请把 `desktop` 换成实际运行 Windows 后端的 profile。npm 包已内置 Windows x64 原生 Rust 辅助程序，无需安装 PowerShell 7、Rust 工具链或运行时编译 C#；GitHub 源码安装需在 Windows 上编译 `native/Cargo.toml`，或用 `DSH_REMINDER_HELPER_PATH` 指定编译后的 `dsh-reminder-helper.exe`。
 
 ## Choose what you see
 
@@ -44,7 +53,7 @@ Apply switch changes together with **Save** at the bottom of the page. **Cancel*
 
 ## Opening a session from a toast
 
-Click the body of a completion or approval toast to request its original session. The backend keeps the latest click until the focused DSH interface acknowledges it. Version 0.2.2 fixes an inherited Electron environment variable that could prevent `dsh://open` from starting Desktop in GUI mode.
+Click the body of a completion or approval toast to request its original session. The backend keeps the latest click until the focused DSH interface acknowledges it. The helper clears the inherited Electron Node-mode environment variable so `dsh://open` starts Desktop in GUI mode.
 
 Windows click delivery and foreground activation can still be intermittent. If DSH stays in the background or the session does not switch, open DSH and select the session named in the notification. Test with a fresh toast after upgrading or restarting. Existing toasts can outlive the backend and their local routes.
 
@@ -70,5 +79,7 @@ npm pack --dry-run
 Use `npm run test:popup` for a sample Windows toast and `npm run test:taskbar -- "window title"` for a native badge check. Set `DSH_REMINDER_HELPER_PATH` to test a custom `dsh-reminder-helper.exe` build, or `CHROMIUM_PATH` if the settings test needs a specific Chromium executable.
 
 The settings UI browser test bundles React and `react-dom/client` in memory with esbuild (a devDependency used only by that test, not at runtime) because React 19 no longer ships UMD builds.
+
+For releases, build the helper and copy `native/target/release/dsh-reminder-helper.exe` to `bin/dsh-reminder-helper.exe` before packing or publishing. `npm publish` runs `scripts/prepublish.js` and fails if that file is missing; `publishConfig` targets `https://registry.npmjs.org/`.
 
 Source and icon licensing are available in the [repository](https://github.com/KeS1Ke/reminder-dsh). The plugin is distributed under [MIT](https://github.com/KeS1Ke/reminder-dsh/blob/main/LICENSE).
