@@ -21,7 +21,7 @@
 dsh plugin --profile desktop add @kesike/reminder-dsh
 ```
 
-安装或更新后完全退出并重新打开 DSH Desktop。Web 版请使用实际运行 Windows 后端的 profile，例如 `dsh plugin --profile web add @kesike/reminder-dsh`，然后重启该后端。GitHub 源码安装不包含预编译 helper；请在 Windows 上编译 `native/Cargo.toml`（运行时会查找 `native/target/release/dsh-reminder-helper.exe`），或通过 `DSH_REMINDER_HELPER_PATH` 指定编译后的 `dsh-reminder-helper.exe`。
+安装或更新后完全退出并重新打开 DSH Desktop。Web 版请使用实际运行 Windows 后端的 profile，例如 `dsh plugin --profile web add @kesike/reminder-dsh`，然后重启该后端。GitHub 源码安装可把命令里的包名换成 `github:KeS1Ke/reminder-dsh`，但不包含预编译 helper；请在 Windows 上编译 `native/Cargo.toml`（运行时会查找 `native/target/release/dsh-reminder-helper.exe`），或通过 `DSH_REMINDER_HELPER_PATH` 指定编译后的 `dsh-reminder-helper.exe`。
 
 ## 设置提醒方式
 

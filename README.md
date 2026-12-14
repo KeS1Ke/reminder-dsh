@@ -23,7 +23,7 @@ Requirements are Windows 10 or 11 with an interactive desktop session, Node.js `
 dsh plugin --profile desktop add @kesike/reminder-dsh
 ```
 
-Restart DSH Desktop after installation or an update. For DSH Web, use the profile that runs your Windows backend, for example `dsh plugin --profile web add @kesike/reminder-dsh`, then restart that backend. A GitHub source install does not include the prebuilt helper; on Windows, build `native/Cargo.toml` (the runtime looks for `native/target/release/dsh-reminder-helper.exe`) or set `DSH_REMINDER_HELPER_PATH` to your compiled binary.
+Restart DSH Desktop after installation or an update. For DSH Web, use the profile that runs your Windows backend, for example `dsh plugin --profile web add @kesike/reminder-dsh`, then restart that backend. For a GitHub source install, use `github:KeS1Ke/reminder-dsh` in place of the npm package name; it does not include the prebuilt helper. On Windows, build `native/Cargo.toml` (the runtime looks for `native/target/release/dsh-reminder-helper.exe`) or set `DSH_REMINDER_HELPER_PATH` to your compiled binary.
 
 桌面版执行上面的命令后重启 DSH。Web 版请把 `desktop` 换成实际运行 Windows 后端的 profile。npm 包已内置 Windows x64 原生 Rust 辅助程序，无需安装 PowerShell 7、Rust 工具链或运行时编译 C#；GitHub 源码安装需在 Windows 上编译 `native/Cargo.toml`，或用 `DSH_REMINDER_HELPER_PATH` 指定编译后的 `dsh-reminder-helper.exe`。
 
