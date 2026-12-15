@@ -1,4 +1,82 @@
+use std::io::{self, BufRead};
+
 use serde::{Deserialize, Serialize};
+
+/// Wire protocol version reported in the `ready` event. Bump only on a
+/// breaking change; additive fields keep version 1.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Hard cap on one stdin JSON line. Toast payloads are truncated far below
+/// this (see `sanitize_show_payload`); the cap only stops a broken/hostile
+/// peer from making the helper buffer an unbounded line.
+pub const MAX_STDIN_LINE_BYTES: usize = 64 * 1024;
+pub const MAX_TITLE_CHARS: usize = 256;
+pub const MAX_MESSAGE_CHARS: usize = 1024;
+pub const MAX_LABEL_CHARS: usize = 128;
+pub const MAX_ARGUMENT_CHARS: usize = 512;
+pub const MAX_PATH_CHARS: usize = 1024;
+pub const MAX_APPROVAL_BUTTONS: usize = 4;
+
+/// Truncate to at most `max_chars` Unicode scalar values, appending an
+/// ellipsis (counted in the budget) when anything was cut.
+pub fn truncate_chars(input: &str, max_chars: usize) -> String {
+    if input.chars().count() <= max_chars {
+        return input.to_string();
+    }
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut out: String = input.chars().take(max_chars - 1).collect();
+    out.push('\u{2026}');
+    out
+}
+
+/// Read one line with a byte cap. Returns `Ok(None)` at EOF,
+/// `Ok(Some(Err(())))` when the line exceeded `max_bytes` (the remainder of
+/// the line is consumed and discarded so the next read starts cleanly), and
+/// `Ok(Some(Ok(line)))` otherwise (without the trailing newline).
+pub fn read_line_capped<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> io::Result<Option<Result<String, ()>>> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut too_long = false;
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            if buf.is_empty() && !too_long {
+                return Ok(None);
+            }
+            break;
+        }
+        let (take, done) = match chunk.iter().position(|&b| b == b'\n') {
+            Some(pos) => (pos + 1, true),
+            None => (chunk.len(), false),
+        };
+        if !too_long {
+            // +1 tolerates the newline itself at exactly the cap.
+            if buf.len() + take > max_bytes + 1 {
+                too_long = true;
+                buf.clear();
+                buf.shrink_to_fit();
+            } else {
+                buf.extend_from_slice(&chunk[..take]);
+            }
+        }
+        reader.consume(take);
+        if done {
+            break;
+        }
+    }
+    if too_long {
+        return Ok(Some(Err(())));
+    }
+    let mut line = String::from_utf8_lossy(&buf).into_owned();
+    while line.ends_with('\n') || line.ends_with('\r') {
+        line.pop();
+    }
+    Ok(Some(Ok(line)))
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +101,54 @@ pub struct ShowToastPayload {
     pub assets_dir: Option<String>,
 }
 
+impl ShowToastPayload {
+    /// Truncate display text to the protocol caps. Route arguments are not
+    /// truncated (that would silently corrupt routing); oversized arguments
+    /// are rejected by `validate_limits` instead.
+    pub fn sanitize(&mut self) {
+        self.title = truncate_chars(&self.title, MAX_TITLE_CHARS);
+        self.message = truncate_chars(&self.message, MAX_MESSAGE_CHARS);
+        if let Some(v) = &mut self.reply_placeholder {
+            *v = truncate_chars(v, MAX_LABEL_CHARS);
+        }
+        if let Some(v) = &mut self.reply_label {
+            *v = truncate_chars(v, MAX_LABEL_CHARS);
+        }
+        if let Some(buttons) = &mut self.approval {
+            buttons.truncate(MAX_APPROVAL_BUTTONS);
+            for button in buttons.iter_mut() {
+                button.label = truncate_chars(&button.label, MAX_LABEL_CHARS);
+            }
+        }
+    }
+
+    pub fn validate_limits(&self) -> Result<(), String> {
+        let check = |name: &str, value: Option<&str>, max: usize| -> Result<(), String> {
+            match value {
+                Some(v) if v.chars().count() > max => {
+                    Err(format!("Toast field {name} exceeds {max} characters"))
+                }
+                _ => Ok(()),
+            }
+        };
+        check("open", self.open.as_deref(), MAX_ARGUMENT_CHARS)?;
+        check("reply", self.reply.as_deref(), MAX_ARGUMENT_CHARS)?;
+        check("sound", self.sound.as_deref(), MAX_PATH_CHARS)?;
+        check("assetsDir", self.assets_dir.as_deref(), MAX_PATH_CHARS)?;
+        check("appId", self.app_id.as_deref(), MAX_LABEL_CHARS)?;
+        if let Some(buttons) = &self.approval {
+            for button in buttons {
+                check(
+                    "approval.argument",
+                    Some(&button.argument),
+                    MAX_ARGUMENT_CHARS,
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ToastCommand {
@@ -39,9 +165,24 @@ pub struct ActivateInput {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(tag = "type", rename_all = "kebab-case")]
+#[serde(
+    tag = "type",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
 pub enum ToastEvent {
-    Ready,
+    Ready {
+        protocol_version: u32,
+        version: String,
+    },
+    /// Explicit protocol-level error (unknown command, oversized line,
+    /// malformed command without a show id). Older JS hosts ignore unknown
+    /// event types, so this is additive.
+    Error {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<u64>,
+        error: String,
+    },
     ShowResult {
         id: u64,
         ok: bool,
@@ -54,6 +195,15 @@ pub enum ToastEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         input: Option<ActivateInput>,
     },
+}
+
+impl ToastEvent {
+    pub fn ready() -> Self {
+        Self::Ready {
+            protocol_version: PROTOCOL_VERSION,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -80,15 +230,11 @@ pub enum RouteKind {
     Open,
 }
 
+#[allow(dead_code)] // kept as the base-id predicate for tests/callers
+/// Base (pre-instance-derivation) app ids. For the ids this process
+/// actually owns, see `crate::instance::is_known_app_id_for`.
 pub fn is_known_app_id(app_id: &str) -> bool {
-    matches!(
-        app_id,
-        "KeS1Ke.DSH"
-            | "KeS1Ke.DSH.2"
-            | "KeS1Ke.DSH.3"
-            | "KeS1Ke.DSH.4"
-            | "KeS1Ke.DSH.5"
-    )
+    crate::instance::is_base_app_id(app_id)
 }
 
 fn is_hex32(s: &str) -> bool {
@@ -178,11 +324,28 @@ mod tests {
             serde_json::from_str(r#"{"type":"reply-keys","armed":true}"#).unwrap();
         assert_eq!(keys, ToastCommand::ReplyKeys { armed: true });
 
-        let ack: ToastCommand = serde_json::from_str(r#"{"type":"ack","id":4,"ok":false}"#).unwrap();
+        let ack: ToastCommand =
+            serde_json::from_str(r#"{"type":"ack","id":4,"ok":false}"#).unwrap();
         assert_eq!(ack, ToastCommand::Ack { id: 4, ok: false });
 
-        let ready = serde_json::to_string(&ToastEvent::Ready).unwrap();
-        assert_eq!(ready, r#"{"type":"ready"}"#);
+        let ready = serde_json::to_string(&ToastEvent::ready()).unwrap();
+        assert_eq!(
+            ready,
+            format!(
+                r#"{{"type":"ready","protocolVersion":1,"version":"{}"}}"#,
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+
+        let err = serde_json::to_string(&ToastEvent::Error {
+            id: None,
+            error: "Unknown toast command: bogus".to_string(),
+        })
+        .unwrap();
+        assert_eq!(
+            err,
+            r#"{"type":"error","error":"Unknown toast command: bogus"}"#
+        );
 
         let res = serde_json::to_string(&ToastEvent::ShowResult {
             id: 7,
@@ -191,5 +354,71 @@ mod tests {
         })
         .unwrap();
         assert_eq!(res, r#"{"type":"show-result","id":7,"ok":true}"#);
+    }
+    #[test]
+    fn truncates_on_char_boundaries() {
+        assert_eq!(truncate_chars("hello", 10), "hello");
+        assert_eq!(truncate_chars("hello", 5), "hello");
+        assert_eq!(truncate_chars("hello!", 5), "hell\u{2026}");
+        assert_eq!(
+            truncate_chars("\u{4e2d}\u{6587}\u{6807}\u{9898}x", 3),
+            "\u{4e2d}\u{6587}\u{2026}"
+        );
+        assert_eq!(truncate_chars("abc", 0), "");
+        assert_eq!(truncate_chars("", 3), "");
+    }
+
+    #[test]
+    fn sanitizes_and_validates_payload_limits() {
+        let mut payload = ShowToastPayload {
+            title: "t".repeat(300),
+            message: "m".repeat(2000),
+            approval: Some(
+                (0..6)
+                    .map(|i| ApprovalButton {
+                        label: format!("b{i}"),
+                        argument: "a".repeat(32),
+                    })
+                    .collect(),
+            ),
+            ..Default::default()
+        };
+        payload.sanitize();
+        assert_eq!(payload.title.chars().count(), MAX_TITLE_CHARS);
+        assert_eq!(payload.message.chars().count(), MAX_MESSAGE_CHARS);
+        assert_eq!(
+            payload.approval.as_ref().unwrap().len(),
+            MAX_APPROVAL_BUTTONS
+        );
+        assert!(payload.validate_limits().is_ok());
+
+        payload.open = Some("x".repeat(MAX_ARGUMENT_CHARS + 1));
+        assert!(payload.validate_limits().is_err());
+    }
+
+    #[test]
+    fn capped_line_reader_discards_oversized_lines() {
+        let data = b"short\nthis-line-is-way-too-long\nafter\nlast-no-newline";
+        let mut reader = io::BufReader::new(&data[..]);
+        assert_eq!(
+            read_line_capped(&mut reader, 8).unwrap(),
+            Some(Ok("short".to_string()))
+        );
+        assert_eq!(read_line_capped(&mut reader, 8).unwrap(), Some(Err(())));
+        assert_eq!(
+            read_line_capped(&mut reader, 8).unwrap(),
+            Some(Ok("after".to_string()))
+        );
+        // 16 bytes > cap 8, even without a trailing newline.
+        assert_eq!(read_line_capped(&mut reader, 8).unwrap(), Some(Err(())));
+        assert_eq!(read_line_capped(&mut reader, 8).unwrap(), None);
+
+        let mut empty = io::BufReader::new(&b""[..]);
+        assert_eq!(read_line_capped(&mut empty, 8).unwrap(), None);
+        let mut crlf = io::BufReader::new(&b"a\r\n"[..]);
+        assert_eq!(
+            read_line_capped(&mut crlf, 8).unwrap(),
+            Some(Ok("a".to_string()))
+        );
     }
 }

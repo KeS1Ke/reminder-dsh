@@ -7,12 +7,18 @@ pub fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Upper bound when scanning a NUL-terminated wide string handed to us by
+/// Windows/COM. Legit values here are app ids, route tokens and reply text
+/// (capped at 8000 UTF-16 units on activation), so 16384 is generous; the
+/// cap stops a missing terminator from scanning unbounded memory.
+pub const MAX_WIDE_SCAN: usize = 16384;
+
 pub unsafe fn from_wide_ptr(ptr: *const u16) -> String {
     if ptr.is_null() {
         return String::new();
     }
     let mut len = 0usize;
-    while *ptr.add(len) != 0 {
+    while len < MAX_WIDE_SCAN && *ptr.add(len) != 0 {
         len += 1;
     }
     String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
@@ -130,6 +136,7 @@ extern "system" {
         cb_data: u32,
     ) -> i32;
     pub fn RegCloseKey(h_key: HKey) -> i32;
+    pub fn RegDeleteTreeW(h_key: HKey, lp_sub_key: *const u16) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -233,7 +240,9 @@ pub fn reg_query_sz(hkey: HKey, value_name: Option<&str>) -> Option<String> {
             &mut bytes,
         )
     };
-    if status != 0 || reg_type != REG_SZ || bytes < 2 {
+    // Values we read are paths/ids; refuse absurd sizes instead of
+    // allocating whatever a tampered registry value claims.
+    if status != 0 || reg_type != REG_SZ || bytes < 2 || bytes > 64 * 1024 {
         return None;
     }
     let mut buf = vec![0u16; (bytes as usize + 1) / 2];
@@ -339,4 +348,16 @@ pub fn get_programs_folder() -> Option<String> {
             .to_string_lossy()
             .into_owned()
     })
+}
+
+/// Delete an HKCU subkey tree (used by `--cleanup`). Missing keys are OK.
+pub fn reg_delete_tree_hkcu(subkey: &str) -> Result<(), String> {
+    let subkey_w = to_wide(subkey);
+    let status = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, subkey_w.as_ptr()) };
+    // ERROR_FILE_NOT_FOUND (2) / ERROR_PATH_NOT_FOUND (3): already gone.
+    if status == 0 || status == 2 || status == 3 {
+        Ok(())
+    } else {
+        Err(format!("RegDeleteTreeW failed for {subkey}: {status}"))
+    }
 }

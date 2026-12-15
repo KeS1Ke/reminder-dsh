@@ -1,33 +1,45 @@
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use windows::core::HSTRING;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 
+use crate::instance::{current_instance, effective_app_id};
 use crate::popup::identity::register_toast_identity;
 use crate::popup::sound::play_sound;
 use crate::popup::xml::{
-    build_toast_xml, parse_desktop_exe_from_command, validate_app_id, ToastButtonSpec,
-    ToastXmlSpec,
+    build_toast_xml, parse_desktop_exe_from_command, validate_app_id, ToastButtonSpec, ToastXmlSpec,
 };
 use crate::protocol::ShowToastPayload;
 use crate::win32::{reg_read_sz, HKEY_CLASSES_ROOT};
 
-static DESKTOP_PATH: OnceLock<Option<String>> = OnceLock::new();
+/// Cached desktop exe path with a TTL. The desktop app can be installed,
+/// moved or uninstalled while this host runs, so a cached value is
+/// re-validated (`is_file`) on every use and the registry is re-read after
+/// the TTL (or immediately when the cached file vanished).
+static DESKTOP_PATH: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
+const DESKTOP_PATH_TTL: Duration = Duration::from_secs(60);
 
-pub fn get_desktop_path() -> Option<&'static str> {
-    DESKTOP_PATH
-        .get_or_init(|| {
-            let cmd = reg_read_sz(HKEY_CLASSES_ROOT, r"dsh\shell\open\command", None)?;
-            let exe = parse_desktop_exe_from_command(&cmd)?;
-            if Path::new(&exe).is_file() {
-                Some(exe)
-            } else {
-                None
+pub fn get_desktop_path() -> Option<String> {
+    if let Ok(guard) = DESKTOP_PATH.lock() {
+        if let Some((checked_at, cached)) = &*guard {
+            let fresh = checked_at.elapsed() < DESKTOP_PATH_TTL;
+            match cached {
+                Some(exe) if Path::new(exe).is_file() => return Some(exe.clone()),
+                None if fresh => return None,
+                _ => {}
             }
-        })
-        .as_deref()
+        }
+    }
+    let resolved = reg_read_sz(HKEY_CLASSES_ROOT, r"dsh\shell\open\command", None)
+        .and_then(|cmd| parse_desktop_exe_from_command(&cmd))
+        .filter(|exe| Path::new(exe).is_file());
+    if let Ok(mut guard) = DESKTOP_PATH.lock() {
+        *guard = Some((Instant::now(), resolved.clone()));
+    }
+    resolved
 }
 
 pub fn resolve_assets_dir(explicit: Option<&str>) -> Result<PathBuf, String> {
@@ -64,9 +76,12 @@ pub fn build_toast_document(
     payload: &ShowToastPayload,
     default_assets_dir: Option<&str>,
 ) -> Result<(String, PathBuf, XmlDocument), String> {
-    let app_id = validate_app_id(payload.app_id.as_deref()).map_err(str::to_string)?;
-    let assets_dir =
-        resolve_assets_dir(payload.assets_dir.as_deref().or(default_assets_dir))?;
+    let base_app_id = validate_app_id(payload.app_id.as_deref()).map_err(str::to_string)?;
+    // Map the JS base id to this instance's effective AUMID (no-op without
+    // REMINDER_DSH_INSTANCE_ID); registration, Show and activation all use
+    // the effective id so instances cannot steal each other's banners.
+    let app_id = effective_app_id(base_app_id, current_instance());
+    let assets_dir = resolve_assets_dir(payload.assets_dir.as_deref().or(default_assets_dir))?;
     let icon_path = assets_dir
         .join("deepseek-harness.png")
         .canonicalize()
@@ -75,8 +90,7 @@ pub fn build_toast_document(
         return Err("The DSH notification icon is missing.".to_string());
     }
     let icon_str = icon_path.to_string_lossy();
-    // Strip Windows extended-length UNC prefix `\\?\` from canonicalize() before building file:// URI.
-    let clean_icon = icon_str.strip_prefix(r"\\?\").unwrap_or(&icon_str);
+    // path_to_file_uri handles extended-length / UNC forms from canonicalize().
     let desktop = get_desktop_path();
 
     let approval_vec: Vec<ToastButtonSpec<'_>> = payload
@@ -95,7 +109,7 @@ pub fn build_toast_document(
         message: &payload.message,
         open: payload.open.as_deref(),
         desktop_present: desktop.is_some(),
-        icon_path: clean_icon,
+        icon_path: &icon_str,
         reply: payload.reply.as_deref(),
         reply_placeholder: payload.reply_placeholder.as_deref(),
         reply_label: payload.reply_label.as_deref(),
@@ -106,7 +120,7 @@ pub fn build_toast_document(
     let doc = XmlDocument::new().map_err(|e| format!("XmlDocument::new failed: {e}"))?;
     doc.LoadXml(&HSTRING::from(xml_str))
         .map_err(|e| format!("XmlDocument::LoadXml failed: {e}"))?;
-    Ok((app_id.to_string(), assets_dir, doc))
+    Ok((app_id, assets_dir, doc))
 }
 
 pub fn show_toast_payload(
@@ -118,7 +132,12 @@ pub fn show_toast_payload(
     let toast = ToastNotification::CreateToastNotification(&doc)
         .map_err(|e| format!("CreateToastNotification failed: {e}"))?;
     let desktop = get_desktop_path();
-    register_toast_identity(&app_id, &assets_dir, desktop)?;
+    // Identity registration is best-effort: a registry/shortcut failure must
+    // not suppress the notification itself. Windows may still show the
+    // toast under the AUMID (or a previous registration); log and continue.
+    if let Err(err) = register_toast_identity(&app_id, &assets_dir, desktop.as_deref()) {
+        eprintln!("Toast identity registration failed (continuing to show): {err}");
+    }
     let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(&app_id))
         .map_err(|e| format!("CreateToastNotifierWithId failed: {e}"))?;
     notifier

@@ -1,22 +1,27 @@
 use std::fmt::Write;
 
-pub fn validate_app_id(app_id: Option<&str>) -> Result<&str, &'static str> {
+use crate::instance::{is_base_app_id, is_known_app_id_for, InstanceIdentity};
+use crate::protocol::{truncate_chars, MAX_LABEL_CHARS, MAX_MESSAGE_CHARS, MAX_TITLE_CHARS};
+
+/// Validate a JS-supplied app id: a base id, or (when an instance is set)
+/// this instance's already-derived effective id.
+pub fn validate_app_id_for<'a>(
+    app_id: Option<&'a str>,
+    instance: Option<&InstanceIdentity>,
+) -> Result<&'a str, &'static str> {
     let id = match app_id {
         Some(s) if !s.is_empty() => s,
         _ => "KeS1Ke.DSH",
     };
-    if matches!(
-        id,
-        "KeS1Ke.DSH"
-            | "KeS1Ke.DSH.2"
-            | "KeS1Ke.DSH.3"
-            | "KeS1Ke.DSH.4"
-            | "KeS1Ke.DSH.5"
-    ) {
+    if is_base_app_id(id) || is_known_app_id_for(id, instance) {
         Ok(id)
     } else {
         Err("Unexpected notification identity.")
     }
+}
+
+pub fn validate_app_id(app_id: Option<&str>) -> Result<&str, &'static str> {
+    validate_app_id_for(app_id, crate::instance::current_instance())
 }
 
 pub fn strip_invalid_xml_chars(input: &str) -> String {
@@ -83,10 +88,33 @@ fn push_uri_segment_escaped(out: &mut String, s: &str) {
     }
 }
 
+/// Strip a Windows extended-length prefix for APIs that want a plain path:
+/// `\\?\UNC\server\share\f` -> `\\server\share\f`,
+/// `\\?\C:\f` -> `C:\f`. Other paths are returned unchanged.
+pub fn strip_extended_prefix(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        return rest.to_string();
+    }
+    path.to_string()
+}
+
 pub fn path_to_file_uri(path: &str) -> String {
-    let normalized = path.replace('\\', "/");
+    // canonicalize() yields extended-length paths; the UNC form must become
+    // file://server/share/... (authority = server), not file://%3F/UNC/...
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        let normalized = rest.replace('\\', "/");
+        let mut out = String::from("file://");
+        push_uri_segment_escaped(&mut out, &normalized);
+        return out;
+    }
+    let plain = strip_extended_prefix(path);
+    let normalized = plain.replace('\\', "/");
     let mut out = String::from("file://");
     if let Some(unc_rest) = normalized.strip_prefix("//") {
+        // \\server\share\f -> file://server/share/f
         push_uri_segment_escaped(&mut out, unc_rest);
     } else if normalized.starts_with('/') {
         push_uri_segment_escaped(&mut out, &normalized);
@@ -103,7 +131,9 @@ pub fn parse_desktop_exe_from_command(command: &str) -> Option<String> {
     let rest = trimmed.strip_prefix('"')?;
     let end = rest.find('"')?;
     let candidate = &rest[..end];
-    if candidate.ends_with("\\DeepSeek Harness.exe") && candidate.len() > "\\DeepSeek Harness.exe".len() {
+    if candidate.ends_with("\\DeepSeek Harness.exe")
+        && candidate.len() > "\\DeepSeek Harness.exe".len()
+    {
         Some(candidate.to_string())
     } else {
         None
@@ -144,13 +174,13 @@ pub fn build_toast_xml(spec: &ToastXmlSpec<'_>) -> String {
     let _ = write!(
         xml,
         r#"<text hint-maxLines="1">{}</text>"#,
-        escape_xml_text(spec.title)
+        escape_xml_text(&truncate_chars(spec.title, MAX_TITLE_CHARS))
     );
     if !spec.message.is_empty() {
         let _ = write!(
             xml,
             r#"<text hint-maxLines="3">{}</text>"#,
-            escape_xml_text(spec.message)
+            escape_xml_text(&truncate_chars(spec.message, MAX_MESSAGE_CHARS))
         );
     }
     if !spec.desktop_present {
@@ -173,8 +203,8 @@ pub fn build_toast_xml(spec: &ToastXmlSpec<'_>) -> String {
             let _ = write!(
                 xml,
                 r#"<input id="reply" type="text" placeHolderContent="{}"/><action content="{}" arguments="{}" activationType="background" hint-inputId="reply"/>"#,
-                escape_xml_attr(placeholder),
-                escape_xml_attr(label),
+                escape_xml_attr(&truncate_chars(placeholder, MAX_LABEL_CHARS)),
+                escape_xml_attr(&truncate_chars(label, MAX_LABEL_CHARS)),
                 escape_xml_attr(reply_arg),
             );
         } else {
@@ -182,7 +212,7 @@ pub fn build_toast_xml(spec: &ToastXmlSpec<'_>) -> String {
                 let _ = write!(
                     xml,
                     r#"<action content="{}" arguments="{}" activationType="background"/>"#,
-                    escape_xml_attr(btn.label),
+                    escape_xml_attr(&truncate_chars(btn.label, MAX_LABEL_CHARS)),
                     escape_xml_attr(btn.argument),
                 );
             }
@@ -215,10 +245,7 @@ mod tests {
     #[test]
     fn strips_invalid_xml_chars_and_escapes() {
         let dirty = "A\x00B\x08C\x0BD\tE\nF\u{FFFE}G & <ok> \"q\"";
-        assert_eq!(
-            escape_xml_text(dirty),
-            "ABCD\tE\nFG &amp; &lt;ok&gt; \"q\""
-        );
+        assert_eq!(escape_xml_text(dirty), "ABCD\tE\nFG &amp; &lt;ok&gt; \"q\"");
         assert_eq!(
             escape_xml_attr(dirty),
             "ABCD\tE\nFG &amp; &lt;ok&gt; &quot;q&quot;"
@@ -241,7 +268,9 @@ mod tests {
         });
         assert!(xml.contains(r#"<binding template="ToastGeneric">"#));
         assert!(xml.contains(r#"<text hint-maxLines="1">中文 " $() ` 标题</text>"#));
-        assert!(xml.contains("<text hint-maxLines=\"3\">任务完成 &amp; &lt;已就绪&gt; 🐋\n'hello'</text>"));
+        assert!(xml.contains(
+            "<text hint-maxLines=\"3\">任务完成 &amp; &lt;已就绪&gt; 🐋\n'hello'</text>"
+        ));
         assert!(xml.contains(
             r#"<image placement="appLogoOverride" src="file:///C:/repo/assets/deepseek-harness.png"/>"#
         ));
@@ -317,10 +346,19 @@ mod tests {
             parse_desktop_exe_from_command(
                 r#"  "C:\Users\me\AppData\Local\Programs\DeepSeek Harness\DeepSeek Harness.exe" "%1""#
             ),
-            Some(r"C:\Users\me\AppData\Local\Programs\DeepSeek Harness\DeepSeek Harness.exe".to_string())
+            Some(
+                r"C:\Users\me\AppData\Local\Programs\DeepSeek Harness\DeepSeek Harness.exe"
+                    .to_string()
+            )
         );
-        assert_eq!(parse_desktop_exe_from_command(r#""C:\Other\app.exe" "%1""#), None);
-        assert_eq!(parse_desktop_exe_from_command(r#""\DeepSeek Harness.exe""#), None);
+        assert_eq!(
+            parse_desktop_exe_from_command(r#""C:\Other\app.exe" "%1""#),
+            None
+        );
+        assert_eq!(
+            parse_desktop_exe_from_command(r#""\DeepSeek Harness.exe""#),
+            None
+        );
     }
 
     #[test]
@@ -329,5 +367,48 @@ mod tests {
             path_to_file_uri(r"C:\My Plugins\DSH\deepseek-harness.png"),
             "file:///C:/My%20Plugins/DSH/deepseek-harness.png"
         );
+    }
+
+    #[test]
+    fn formats_unc_and_extended_length_file_uris() {
+        assert_eq!(
+            path_to_file_uri(r"\\?\UNC\server\share\assets\deepseek-harness.png"),
+            "file://server/share/assets/deepseek-harness.png"
+        );
+        assert_eq!(
+            path_to_file_uri(r"\\server\share\My Plugins\icon.png"),
+            "file://server/share/My%20Plugins/icon.png"
+        );
+        assert_eq!(
+            path_to_file_uri(r"\\?\C:\repo\assets\icon.png"),
+            "file:///C:/repo/assets/icon.png"
+        );
+        assert_eq!(
+            strip_extended_prefix(r"\\?\UNC\server\share\icon.png"),
+            r"\\server\share\icon.png"
+        );
+        assert_eq!(strip_extended_prefix(r"\\?\C:\icon.png"), r"C:\icon.png");
+        assert_eq!(strip_extended_prefix(r"C:\icon.png"), r"C:\icon.png");
+    }
+
+    #[test]
+    fn truncates_long_title_and_message_in_xml() {
+        let title = "t".repeat(400);
+        let message = "m".repeat(2000);
+        let xml = build_toast_xml(&ToastXmlSpec {
+            title: &title,
+            message: &message,
+            open: None,
+            desktop_present: true,
+            icon_path: r"C:\repo\assets\deepseek-harness.png",
+            reply: None,
+            reply_placeholder: None,
+            reply_label: None,
+            approval: &[],
+            has_sound: false,
+        });
+        assert!(!xml.contains(&"t".repeat(300)));
+        assert!(!xml.contains(&"m".repeat(1100)));
+        assert!(xml.contains("\u{2026}"));
     }
 }
