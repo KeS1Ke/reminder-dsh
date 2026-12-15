@@ -226,7 +226,9 @@ test('a reply toast arms Enter-to-send, disarms when replied, and does not disar
   }) + '\n')
 
   while (fake.acks.length < 1) await new Promise(resolve => setImmediate(resolve))
+  // ack means "received": it is sent before the follow-up delivery settles.
   assert.deepEqual(fake.acks[0], { type: 'ack', id: 99, ok: true })
+  await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(received, ['继续'])
 
   const disarms = fake.commands.filter(c => c.type === 'reply-keys' && c.armed === false)

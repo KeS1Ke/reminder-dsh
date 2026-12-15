@@ -70,12 +70,15 @@ test('a custom sound replaces the previous file in the plugin directory', () => 
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
-test('failing to remove the previous sound does not leave a second sound file on disk', () => {
+test('the new sound is saved before the previous one is removed, and wins even if removal fails', () => {
   const dir = mkdtempSync(join(tmpdir(), 'reminder-sound-'))
   try {
     mkdirSync(join(dir, 'notification-sound.wav'), { recursive: true })
-    assert.throws(() => saveCustomSound('next.mp3', mp3Clip(10), dir), /.+/)
-    assert.equal(existsSync(join(dir, 'notification-sound.mp3')), false)
+    const saved = saveCustomSound('next.mp3', mp3Clip(10), dir)
+    assert.match(saved, /\.mp3$/)
+    assert.equal(existsSync(join(dir, 'notification-sound.mp3')), true)
+    // The un-removable directory is not a playable file, so the mp3 is used.
+    assert.match(customSoundPath(dir), /\.mp3$/)
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
