@@ -17,9 +17,42 @@ function waitUntil(time, signal) {
 }
 
 /** FIFO completion queue with a live interval between Windows toast submissions. */
-export function createReminderQueue({ prepare, show, enabled = true, intervalSeconds = 10 }) {
+export function createReminderQueue({ prepare, show, enabled = true, intervalSeconds = 10, prepareConcurrency = 3 }) {
   const pending = [], live = new Set()
   let running = false, disposed = false, lastSentAt, reschedule
+  // Preparation (AI summary) runs ahead of the FIFO show order, but only a
+  // few model calls at a time so a burst of completions cannot fan out.
+  let preparing = 0
+  const prepareWaiters = []
+
+  function acquirePrepare(signal) {
+    if (signal.aborted) return Promise.reject(signal.reason)
+    if (preparing < prepareConcurrency) {
+      preparing++
+      return Promise.resolve()
+    }
+    return new Promise((resolve, reject) => {
+      const waiter = { resolve, reject }
+      waiter.abort = () => {
+        const index = prepareWaiters.indexOf(waiter)
+        if (index >= 0) prepareWaiters.splice(index, 1)
+        reject(signal.reason)
+      }
+      signal.addEventListener('abort', waiter.abort, { once: true })
+      waiter.signal = signal
+      prepareWaiters.push(waiter)
+    })
+  }
+
+  function releasePrepare() {
+    const waiter = prepareWaiters.shift()
+    if (waiter) {
+      waiter.signal.removeEventListener('abort', waiter.abort)
+      waiter.resolve() // slot transfers; `preparing` stays the same
+    } else {
+      preparing--
+    }
+  }
 
   async function waitForSlot(signal) {
     while (lastSentAt !== undefined && Date.now() < lastSentAt + intervalSeconds * 1000) {
@@ -59,7 +92,8 @@ export function createReminderQueue({ prepare, show, enabled = true, intervalSec
       live.delete(item)
       item.resolve()
     }
-    lastSentAt = undefined
+    // Keep lastSentAt: toggling the module must not reset the minimum
+    // interval between toast submissions.
   }
 
   return {
@@ -69,11 +103,16 @@ export function createReminderQueue({ prepare, show, enabled = true, intervalSec
       const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
       return new Promise((resolve, reject) => {
         const item = { options, controller, signal, resolve, reject }
-        // Prepare concurrently but reserve FIFO position before any model call settles.
-        item.prepared = Promise.resolve().then(() => {
-          signal.throwIfAborted()
-          return prepare({ ...options, signal })
-        }).then(value => ({ value }), error => ({ error }))
+        // Prepare concurrently (bounded) but reserve FIFO position before any model call settles.
+        item.prepared = (async () => {
+          await acquirePrepare(signal)
+          try {
+            signal.throwIfAborted()
+            return await prepare({ ...options, signal })
+          } finally {
+            releasePrepare()
+          }
+        })().then(value => ({ value }), error => ({ error }))
         live.add(item)
         pending.push(item)
         void pump()

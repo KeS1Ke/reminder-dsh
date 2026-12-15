@@ -1,4 +1,15 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm/message'
+import { sanitizeText, truncateText } from './modules/popup/summary.js'
+
+const maxCompletedTextChars = 24_000
+
+/** Bound retained final-answer text, keeping the head and closing caveats. */
+function boundCompletedText(text) {
+  const clean = sanitizeText(text)
+  if (clean.length <= maxCompletedTextChars) return clean
+  const half = maxCompletedTextChars / 2
+  return truncateText(clean, half) + '\n[中间内容已截断]\n' + sanitizeText(clean.slice(-half))
+}
 
 /**
  * Read the current title text of one live session.
@@ -8,7 +19,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm/message'
 export function sessionTitleOf(ctx, session) {
   try {
     const title = ctx.reflect.get('sessionTitle')?.get(session)?.title
-    return typeof title === 'string' && title !== '' ? title : undefined
+    return typeof title === 'string' && title.trim() !== '' ? truncateText(title, 200) : undefined
   } catch { return undefined }
 }
 
@@ -74,7 +85,7 @@ export function attachReminder(ctx, notify, reportError) {
       const content = event.data.message.content
       // Keep only the final, uninterrupted user-visible answer; never reasoning/tool payloads.
       activity.text = event.data.interrupted || content.some(block => block.type === 'tool-call')
-        ? '' : content.filter(block => block.type === 'text').map(block => block.text).join('\n')
+        ? '' : boundCompletedText(content.filter(block => block.type === 'text').map(block => block.text).join('\n'))
     }
     if (event.type === 'turn/end') activity.completed = event.data.reason.kind === 'completed'
   })

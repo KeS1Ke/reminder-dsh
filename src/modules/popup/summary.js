@@ -3,16 +3,29 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm/message'
 // Some Windows 11 builds ignore the toast hint-maxLines attribute, so the text itself is kept to a three-line budget.
 // A notification body fits about 20 CJK characters per line at the standard toast width.
 const SUMMARY_LINES = 3
+const maxStreamChars = 8192
+
+/** Drop lone surrogates, which JSON encoders and the native helper reject. */
+export function sanitizeText(text) {
+  return String(text ?? '').replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
+}
+
+/** Truncate to a code-point budget without splitting a surrogate pair. */
+export function truncateText(text, limit) {
+  const clean = sanitizeText(text)
+  const characters = Array.from(clean)
+  return characters.length > limit ? characters.slice(0, limit).join('') : clean
+}
 
 /** Bound notification text without splitting a Unicode surrogate pair. */
 export function excerpt(text, limit) {
-  const characters = Array.from(text.trim())
+  const characters = Array.from(sanitizeText(text).trim())
   return characters.length > limit ? characters.slice(0, limit - 1).join('') + '…' : characters.join('')
 }
 
 /** Collapse line breaks so the character budget also bounds the rendered line count. */
 function compact(text) {
-  return text.replace(/\s*\n\s*/g, ' ').trim()
+  return sanitizeText(text).replace(/\s*\n\s*/g, ' ').trim()
 }
 
 /** Keep a finished summary inside the toast's three-line budget, without an ellipsis. */
@@ -22,6 +35,31 @@ function fitSummary(text, limit) {
   const within = characters.slice(0, limit).join('')
   const end = Math.max(...['。', '！', '？', '；'].map(mark => within.lastIndexOf(mark)))
   return (end >= 0 ? within.slice(0, end + 1) : within).trim()
+}
+
+/**
+ * Pick the cheapest reasoning effort we can identify by name. When no
+ * low/minimal tier is recognisable, omit the field so the adapter default
+ * applies instead of blindly taking the first listed effort.
+ */
+export function lowestReasoningEffort(model) {
+  const efforts = model?.reasoning?.efforts
+  if (!Array.isArray(efforts)) return undefined
+  const rank = effort => {
+    const label = `${effort?.id ?? ''} ${effort?.name ?? ''}`.toLowerCase()
+    if (/\b(none|off|disabled)\b/.test(label)) return 0
+    if (/\b(minimal|min)\b/.test(label)) return 1
+    if (/\blow\b/.test(label)) return 2
+    return undefined
+  }
+  let best
+  for (const effort of efforts) {
+    const value = rank(effort)
+    if (value !== undefined && effort?.id !== undefined && (best === undefined || value < best.value)) {
+      best = { value, id: effort.id }
+    }
+  }
+  return best?.id
 }
 
 /** Make one auxiliary model call; no agent turn is opened and no follow-up is enqueued. */
@@ -47,13 +85,14 @@ export async function summarizeCompletion(llm, config, { completedText, route, s
     const generate = async () => {
       if (!route?.provider || !route?.model) throw new Error('无法取得当前会话模型')
       // Keep both the result and closing caveats when a final answer is unusually long.
-      const input = completedText.length > 12000
-        ? completedText.slice(0, 6000) + '\n[中间内容已截断]\n' + completedText.slice(-6000)
-        : completedText
+      const cleanText = sanitizeText(completedText)
+      const input = cleanText.length > 12000
+        ? truncateText(cleanText, 6000) + '\n[中间内容已截断]\n' + truncateText(cleanText.slice(-6000), 6000)
+        : cleanText
       const call = await llm.prepareCall({
         provider: route.provider, model: route.model, maxTokens: 512,
       }, abort.signal, (controls, model) => {
-        const reasoningEffort = model.reasoning?.efforts[0]?.id
+        const reasoningEffort = lowestReasoningEffort(model)
         return { ...controls, ...reasoningEffort === undefined ? {} : { reasoningEffort } }
       })
       abort.signal.throwIfAborted()
@@ -68,7 +107,10 @@ export async function summarizeCompletion(llm, config, { completedText, route, s
       let output = '', finish
       for await (const chunk of call.stream(options)) {
         abort.signal.throwIfAborted()
-        if (chunk.type === 'text-delta') output += chunk.text
+        if (chunk.type === 'text-delta') {
+          output += chunk.text
+          if (output.length > maxStreamChars) throw new Error('AI 总结输出过长')
+        }
         if (chunk.type === 'finish') finish = chunk.reason
       }
       if (finish?.kind !== 'stop' || !output.trim()) throw new Error('AI 未返回完整任务总结')
