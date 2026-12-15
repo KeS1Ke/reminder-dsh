@@ -35,10 +35,13 @@ check(
   `version drift: main package is ${mainPkg.version}, helper subpackage is ${helperPkg.version}`,
 )
 const optionalSpec = mainPkg.optionalDependencies?.[helperPkg.name]
-check(
-  typeof optionalSpec === 'string',
-  `main package.json must declare ${helperPkg.name} under optionalDependencies`,
-)
+if (typeof optionalSpec !== 'string') {
+  // Not yet declared: the helper subpackage must be published to npm first,
+  // otherwise it has no lockfile entry and `npm ci` fails. Publish the
+  // helper, then add it under optionalDependencies at the main version and
+  // regenerate package-lock.json before releasing the main package.
+  console.warn(`warning: ${helperPkg.name} is not declared under optionalDependencies yet; publish the helper subpackage first, then declare it and regenerate the lockfile before releasing the main package`)
+}
 if (typeof optionalSpec === 'string') {
   check(
     optionalSpec.replace(/^[\^~=v]/, '') === mainPkg.version,

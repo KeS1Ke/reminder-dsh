@@ -7,7 +7,7 @@
 ## 0.2.6 更新内容
 
 - 主包、helper 子包 `@kesike/reminder-dsh-win32-x64` 与原生 helper 的版本号统一为 0.2.6。
-- helper 的获取方式按实际行为写明：Windows x64 上通过 `optionalDependencies` 子包安装，找不到时由 `postinstall` 从对应版本的 GitHub Release 下载并校验 SHA-256（见下文「原生 helper 如何获得」）。
+- helper 的获取方式按实际行为写明：由 `postinstall` 从对应版本的 GitHub Release 下载并校验 SHA-256（`optionalDependencies` 子包路径已在仓库中准备好，待该子包发布到 npm 后启用）（见下文「原生 helper 如何获得」）。
 - 通知的回复、审批、打开会话等激活路由带有实例标识，点击只会被发送该通知的后端实例处理。同一 Windows 用户同时启用多个后端/profile 仍不完全受支持，见下文「多后端 / 多 profile」。
 - 卸载后残留的当前用户注册表项、开始菜单快捷方式、缓存与自定义音效目录，以及手动清理方法，见下文「配置文件与卸载」。
 
@@ -26,7 +26,7 @@ dsh plugin --profile desktop add @kesike/reminder-dsh
 通知和角标由一个小型 Rust 原生辅助程序 `dsh-reminder-helper.exe` 显示（仅 Windows x64）。插件按以下顺序查找它：
 
 1. **`DSH_REMINDER_HELPER_PATH`**：设置了该环境变量时直接使用它指向的二进制。插件不会校验你以这种方式指定的文件，请只指向你信任的构建。
-2. **`@kesike/reminder-dsh-win32-x64` 子包**：主包在 `optionalDependencies` 中以相同版本声明它。npm 只在 `win32`/`x64` 上自动安装它（子包声明了相应的 `os`/`cpu`），其他平台会跳过。如果安装时禁用了可选依赖（例如 `--omit=optional`），这条路径不可用，会改用下面的下载兜底。
+2. **`@kesike/reminder-dsh-win32-x64` 子包**：如果该包已存在于 `node_modules`（例如手动安装），插件会使用其中的 helper。它目前尚未声明在 `optionalDependencies` 中，因为该子包还没有发布到 npm；声明一个未发布的可选依赖会让 `npm ci` 失败。待子包发布后，主包会以相同版本声明它，届时 npm 只在 `win32`/`x64` 上自动安装。
 3. **`postinstall` 下载**：安装时找不到 helper 时，`postinstall` 脚本会从 `KeS1Ke/reminder-dsh` 的 `v<包版本>` GitHub Release 下载 `dsh-reminder-helper-win32-x64.exe` 及其 `dsh-reminder-helper-win32-x64.exe.sha256` 校验文件，校验 SHA-256 通过后才写入包内的 `bin/` 目录。如果安装时下载失败（例如离线），安装仍会成功并给出警告，首次发送提醒时会重试下载；若届时包目录不可写，校验通过的二进制会改存到缓存目录 `%LOCALAPPDATA%\kesike-reminder-dsh\bin\<版本>\`。
 4. **本地构建**：源码目录中用 `native/Cargo.toml` 编译出的 `native/target/release/dsh-reminder-helper.exe`，见下文源码安装说明。
 

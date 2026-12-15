@@ -486,7 +486,14 @@ test('package, helper package, Cargo and optionalDependency versions agree', () 
   const cargoVersion = cargo.match(/^version\s*=\s*"([^"]+)"/m)[1]
   assert.equal(helper.version, main.version)
   assert.equal(cargoVersion, main.version)
-  assert.equal(main.optionalDependencies['@kesike/reminder-dsh-win32-x64'], main.version)
+  // The helper subpackage is not on npm yet, so it must not be declared
+  // under optionalDependencies until it is published: an unpublished
+  // optional dependency has no lockfile entry and breaks `npm ci`.
+  // Once published, declare it at the main version and regenerate the lock.
+  const optionalSpec = main.optionalDependencies?.['@kesike/reminder-dsh-win32-x64']
+  if (optionalSpec !== undefined) assert.equal(optionalSpec, main.version)
+  const lock = JSON.parse(readFileSync(new URL('package-lock.json', root), 'utf8'))
+  assert.deepEqual(lock.packages[''].optionalDependencies ?? {}, main.optionalDependencies ?? {})
 })
 
 test('a stored empty title does not block saving other settings', async () => {
