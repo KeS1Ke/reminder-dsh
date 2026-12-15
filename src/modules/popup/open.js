@@ -1,20 +1,44 @@
 import { randomUUID } from 'node:crypto'
 
+const defaultPendingTtlMs = 3 * 60 * 1000
+const maxWaiters = 64
+
 /** Keep the latest toast click until the focused GUI has opened its session. */
-export function createSessionOpenRequests({ timeoutMs = 25_000 } = {}) {
-  let pending, disposed = false
+export function createSessionOpenRequests({ timeoutMs = 25_000, pendingTtlMs = defaultPendingTtlMs } = {}) {
+  let pending, disposed = false, expiryTimer
   const waiters = new Set()
+
+  function clearPending() {
+    pending = undefined
+    clearTimeout(expiryTimer)
+    expiryTimer = undefined
+  }
+
+  function livePending() {
+    if (pending && Date.now() >= pending.expiresAt) clearPending()
+    return pending
+  }
 
   return {
     request(sessionId) {
       if (disposed || typeof sessionId !== 'string' || sessionId === '') return
-      pending = { id: randomUUID(), sessionId }
-      for (const waiter of waiters) waiter(pending)
+      const current = livePending()
+      // Repeat clicks for the same session reuse the pending jump instead of
+      // minting a new id that several windows would each try to open.
+      if (current?.sessionId === sessionId) return
+      clearPending()
+      pending = { id: randomUUID(), sessionId, expiresAt: Date.now() + pendingTtlMs }
+      expiryTimer = setTimeout(() => { if (pending?.sessionId === sessionId) clearPending() }, pendingTtlMs)
+      expiryTimer.unref?.()
+      const value = { id: pending.id, sessionId: pending.sessionId }
+      for (const waiter of waiters) waiter(value)
     },
     take(acknowledgedId, signal) {
       if (disposed || signal?.aborted) return Promise.resolve()
-      if (pending?.id === acknowledgedId) pending = undefined
-      if (pending) return Promise.resolve(pending)
+      if (livePending()?.id === acknowledgedId) clearPending()
+      const current = livePending()
+      if (current) return Promise.resolve({ id: current.id, sessionId: current.sessionId })
+      if (waiters.size >= maxWaiters) return Promise.resolve()
       return new Promise(resolve => {
         const settle = value => {
           clearTimeout(timer)
@@ -30,7 +54,7 @@ export function createSessionOpenRequests({ timeoutMs = 25_000 } = {}) {
     },
     dispose() {
       disposed = true
-      pending = undefined
+      clearPending()
       for (const waiter of waiters) waiter()
     },
   }

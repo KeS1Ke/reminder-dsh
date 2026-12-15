@@ -4,7 +4,7 @@ import { createWindowsToast } from './toast.js'
 import { summarizeCompletion } from './summary.js'
 import { createReminderQueue } from './queue.js'
 import { createSessionOpenRequests } from './open.js'
-import { customSoundPath, removeCustomSound, saveCustomSound } from './sound.js'
+import { customSoundPath, maxSoundBytes, removeCustomSound, saveCustomSound } from './sound.js'
 
 const defaultSound = fileURLToPath(new URL('../../../assets/ding.wav', import.meta.url))
 
@@ -24,8 +24,45 @@ export const Config = Schema.object({
 })
 
 function currentSound(config) {
-  if (!config.soundEnabled.get()) return undefined
-  return customSoundPath() ?? defaultSound
+  if (!config.soundEnabled.get()) return {}
+  const custom = customSoundPath()
+  // A custom sound that fails validation already fell back inside
+  // customSoundPath; if playback still fails, the toast retries with the
+  // default ding rather than going silent.
+  return custom ? { sound: custom, fallbackSound: defaultSound } : { sound: defaultSound }
+}
+
+/**
+ * Read an upload body with the size cap enforced before buffering whenever
+ * the transport allows it: a declared content-length over the cap is
+ * rejected unread, and a readable stream is cancelled as soon as it exceeds
+ * the cap. (The route is registered as buffered, so a host that pre-buffers
+ * without content-length can only be capped after the fact.)
+ */
+export async function readLimitedBody(request, limit = maxSoundBytes) {
+  const declared = Number(request.headers?.get?.('content-length'))
+  if (Number.isFinite(declared) && declared > limit) {
+    throw new Error('音效文件过大或为空')
+  }
+  if (request.body && typeof request.body.getReader === 'function') {
+    const reader = request.body.getReader()
+    const chunks = []
+    let total = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > limit) {
+        try { await reader.cancel() } catch {}
+        throw new Error('音效文件过大或为空')
+      }
+      chunks.push(Buffer.from(value))
+    }
+    return Buffer.concat(chunks, total)
+  }
+  const body = Buffer.from(await request.arrayBuffer())
+  if (body.length > limit) throw new Error('音效文件过大或为空')
+  return body
 }
 
 /** Owner-only routes for the optional toast sound and focused session-open handoff. */
@@ -64,7 +101,7 @@ function attachRoutes(ctx, requests, logger) {
           }
           try {
             const name = new URL(request.url).searchParams.get('name') ?? ''
-            saveCustomSound(name, Buffer.from(await request.arrayBuffer()))
+            saveCustomSound(name, await readLimitedBody(request))
             return Response.json({ custom: true }, { headers })
           } catch (error) {
             const message = error instanceof Error ? error.message : '音效未保存'
@@ -89,8 +126,9 @@ function attachRoutes(ctx, requests, logger) {
 }
 
 /** Keep the popup configuration key for existing profiles. */
-export function createPopupModule(ctx, config, notifier = createWindowsToast(config)) {
+export function createPopupModule(ctx, config, notifier) {
   const logger = ctx.logger('reminder-popup')
+  notifier ??= createWindowsToast(config, undefined, undefined, { logger })
   let approvals = new AbortController()
   const opens = createSessionOpenRequests()
   const openOf = options => options.sessionId
@@ -106,7 +144,7 @@ export function createPopupModule(ctx, config, notifier = createWindowsToast(con
         })
         : '',
     }),
-    show: options => notifier.notify({ ...options, onOpen: openOf(options), sound: currentSound(config) }),
+    show: options => notifier.notify({ ...options, onOpen: openOf(options), ...currentSound(config) }),
   })
   const disposeRoutes = attachRoutes(ctx, opens, logger)
   return {
@@ -114,7 +152,7 @@ export function createPopupModule(ctx, config, notifier = createWindowsToast(con
     notifyApproval(options) {
       if (!config.enabled.get()) return
       const signal = AbortSignal.any([options.signal, approvals.signal])
-      return notifier.notify({ ...options, signal, sound: currentSound(config), onOpen: openOf(options), onDecision(outcome) {
+      return notifier.notify({ ...options, signal, ...currentSound(config), onOpen: openOf(options), onDecision(outcome) {
         signal.throwIfAborted()
         return options.onDecision(outcome)
       } })

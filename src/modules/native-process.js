@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { HELPER_BINARY_NAME, ensureHelperBinary, resolveHelperBinary } from '../native-helper.js'
 
 /** Resolve an existing helper path synchronously, use an injected launcher stub in tests, or download on demand. */
@@ -30,4 +33,55 @@ export function writeJsonLine(child, message) {
   } catch {
     return false
   }
+}
+
+/**
+ * One stable identity per DSH installation/profile. The helper derives its
+ * AUMID/CLSID suffix from REMINDER_DSH_INSTANCE_ID so concurrent DSH
+ * instances do not fight over one COM activator; route tokens carry it as a
+ * prefix. The default is derived (not random) from the install location,
+ * working directory and any DSH home/profile markers, so restarting the
+ * same profile reuses the same AUMID/CLSID/shortcut instead of accumulating
+ * new registry entries on every launch. Two backends sharing install dir,
+ * cwd and profile markers would still collide; operators can pin distinct
+ * values via REMINDER_DSH_INSTANCE_ID (32 hex chars pass through, anything
+ * else is hashed so the wire format stays <32hex>:<32hex>).
+ */
+let instanceId
+export function getInstanceId(env = process.env) {
+  if (env === process.env && instanceId) return instanceId
+  const provided = env?.REMINDER_DSH_INSTANCE_ID?.trim()
+  let id
+  if (provided && /^[a-f0-9]{32}$/i.test(provided)) id = provided.toLowerCase()
+  else if (provided) id = createHash('sha256').update(provided).digest('hex').slice(0, 32)
+  else {
+    const seed = [
+      dirname(fileURLToPath(import.meta.url)),
+      process.cwd(),
+      env?.DSH_HOME ?? '', env?.DSH_PROFILE ?? '', env?.DSH_PROFILE_DIR ?? '',
+      env?.USERPROFILE ?? env?.HOME ?? '',
+    ].join('\n').toLowerCase()
+    id = createHash('sha256').update(seed).digest('hex').slice(0, 32)
+  }
+  if (env === process.env) instanceId = id
+  return id
+}
+
+// The helper needs only the Windows shell/profile locations. Everything else
+// (API keys, tokens, Electron flags such as ELECTRON_RUN_AS_NODE) stays out
+// of the child process environment.
+const helperEnvKeys = [
+  'SystemRoot', 'SystemDrive', 'windir', 'LOCALAPPDATA', 'APPDATA',
+  'TEMP', 'TMP', 'PATH', 'Path', 'PATHEXT', 'USERPROFILE', 'HOME',
+  'HOMEDRIVE', 'HOMEPATH', 'ProgramData', 'ProgramFiles', 'CommonProgramFiles',
+  'COMSPEC', 'OS', 'PROCESSOR_ARCHITECTURE',
+]
+
+export function helperEnv(env = process.env) {
+  const result = {}
+  for (const key of helperEnvKeys) {
+    if (typeof env?.[key] === 'string' && env[key] !== '') result[key] = env[key]
+  }
+  result.REMINDER_DSH_INSTANCE_ID = getInstanceId(env)
+  return result
 }

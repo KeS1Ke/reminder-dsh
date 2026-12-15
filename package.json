@@ -1,6 +1,6 @@
 {
   "name": "@kesike/reminder-dsh",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Windows completion and approval toasts, quick replies, and an optional taskbar badge for DeepSeek Harness · DSH 的 Windows 完成与审批通知、通知内回复和可选任务栏角标",
   "type": "module",
   "main": "lib/index.js",
@@ -36,6 +36,9 @@
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "3.19.0"
+  },
+  "optionalDependencies": {
+    "@kesike/reminder-dsh-win32-x64": "0.2.6"
   },
   "dsh": {
     "bundle": {
