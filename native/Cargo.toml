@@ -1,6 +1,6 @@
 [package]
 name = "dsh-reminder-helper"
-version = "0.2.2"
+version = "0.2.6"
 edition = "2021"
 license = "MIT"
 
@@ -27,4 +27,6 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"
+# panic must stay "unwind" (the default): COM/hook callbacks run inside
+# catch_unwind so a panic cannot unwind across an extern "system" boundary.
+# panic = "abort" would silently defeat those guards and kill the host.
