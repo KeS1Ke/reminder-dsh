@@ -6,6 +6,7 @@ dist/
 build/
 coverage/
 *.tgz
+pack-*.json
 native/target/
 packages/helper-win32-x64/bin/
 /bin/
