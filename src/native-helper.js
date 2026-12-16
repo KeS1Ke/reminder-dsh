@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -12,6 +12,10 @@ const require = createRequire(import.meta.url)
 export const HELPER_BINARY_NAME = 'dsh-reminder-helper.exe'
 export const HELPER_RELEASE_ASSET = 'dsh-reminder-helper-win32-x64.exe'
 export const HELPER_SHA256_ASSET = `${HELPER_RELEASE_ASSET}.sha256`
+
+// Hard caps so a hostile or broken download endpoint cannot exhaust memory.
+export const maxHelperBytes = 32 * 1024 * 1024
+export const maxSha256Bytes = 4096
 
 let inflightDownload
 
@@ -58,6 +62,35 @@ export function getLocalPackageHelperPath() {
   return join(repoRoot, 'bin', HELPER_BINARY_NAME)
 }
 
+/** Users can opt out of the network fetch entirely (postinstall and runtime). */
+export function isHelperDownloadSkipped(env = process.env) {
+  return env?.REMINDER_DSH_SKIP_HELPER_DOWNLOAD === '1'
+    || env?.DSH_REMINDER_SKIP_POSTINSTALL === '1'
+}
+
+/**
+ * Re-verify an on-disk helper against its `.sha256` sidecar when one exists
+ * (downloads write one). Returns true when there is nothing to check or the
+ * digest matches; false when the binary no longer matches its sidecar.
+ */
+export function verifyExistingHelper(candidate, {
+  exists = existsSync,
+  readFile = readFileSync,
+  stat = statSync,
+} = {}) {
+  const sidecar = `${candidate}.sha256`
+  if (!exists(sidecar)) return true
+  try {
+    if (stat(sidecar).size > maxSha256Bytes) return false
+    const expected = parseSha256(readFile(sidecar, 'utf8'))
+    if (stat(candidate).size > maxHelperBytes) return false
+    verifySha256(readFile(candidate), expected)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function resolveHelperBinary({
   env = process.env,
   platform = process.platform,
@@ -65,9 +98,15 @@ export function resolveHelperBinary({
   exists = existsSync,
   version = getPackageVersion(),
   resolvePkg = id => require.resolve(id),
+  verifyExisting = verifyExistingHelper,
 } = {}) {
   const override = env?.DSH_REMINDER_HELPER_PATH?.trim()
   if (override) {
+    // An explicitly configured helper that fails its sidecar check is refused
+    // rather than silently replaced by a download.
+    if (exists(override) && !verifyExisting(override, { exists })) {
+      throw new Error(`DSH_REMINDER_HELPER_PATH 指向的辅助程序未通过 SHA-256 复验：${override}`)
+    }
     return override
   }
   if (platform !== 'win32' || arch !== 'x64') {
@@ -77,7 +116,7 @@ export function resolveHelperBinary({
   try {
     const optionalPkgJson = resolvePkg('@kesike/reminder-dsh-win32-x64/package.json')
     const candidate = join(dirname(optionalPkgJson), 'bin', HELPER_BINARY_NAME)
-    if (exists(candidate)) return candidate
+    if (exists(candidate) && verifyExisting(candidate, { exists })) return candidate
   } catch {}
 
   const candidates = [
@@ -85,15 +124,49 @@ export function resolveHelperBinary({
     getLocalPackageHelperPath(),
     getCachedHelperPath({ version, env }),
     join(repoRoot, 'native', 'target', 'release', HELPER_BINARY_NAME),
-    join(repoRoot, 'native', 'target', 'debug', HELPER_BINARY_NAME),
   ]
+  // A debug build is a developer artifact, never a silent fallback.
+  if (env?.DSH_REMINDER_ALLOW_DEBUG_HELPER === '1') {
+    candidates.push(join(repoRoot, 'native', 'target', 'debug', HELPER_BINARY_NAME))
+  }
   for (const candidate of candidates) {
-    if (exists(candidate)) return candidate
+    // A candidate that fails re-verification is skipped so ensureHelperBinary
+    // re-downloads a known-good copy instead of running a tampered binary.
+    if (exists(candidate) && verifyExisting(candidate, { exists })) return candidate
   }
   return undefined
 }
 
-async function fetchWithTimeout(fetchImpl, url, timeoutMs, readBody) {
+/** Read a response body with a hard size cap, streaming when possible. */
+export async function readBodyLimited(response, limit, url, tooLargeMessage) {
+  const tooLarge = () => new Error(tooLargeMessage ?? `下载内容过大 (${url})`)
+  const declared = Number(response.headers?.get?.('content-length'))
+  if (Number.isFinite(declared) && declared > limit) {
+    throw tooLarge()
+  }
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader()
+    const chunks = []
+    let total = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > limit) {
+        try { await reader.cancel() } catch {}
+        throw tooLarge()
+      }
+      chunks.push(Buffer.from(value))
+    }
+    return Buffer.concat(chunks, total)
+  }
+  // Fallback for non-streaming fetch implementations: cap after buffering.
+  const buffer = Buffer.from(await response.arrayBuffer())
+  if (buffer.length > limit) throw tooLarge()
+  return buffer
+}
+
+async function fetchWithTimeout(fetchImpl, url, timeoutMs, limit) {
   const controller = new AbortController()
   let timer
   const timeout = new Promise((_, reject) => {
@@ -109,7 +182,7 @@ async function fetchWithTimeout(fetchImpl, url, timeoutMs, readBody) {
     if (!response.ok) {
       throw new Error(`HTTP ${response.status} (${url})`)
     }
-    return await readBody(response)
+    return await readBodyLimited(response, limit, url)
   })()
   try {
     return await Promise.race([run, timeout])
@@ -124,29 +197,37 @@ export async function downloadHelperBinary({
   repo = 'KeS1Ke/reminder-dsh',
   fetchImpl = fetch,
   timeoutMs = 30_000,
+  maxBytes = maxHelperBytes,
 } = {}) {
   const { binaryUrl, shaUrl } = getHelperAssetUrls(version, repo)
-  const shaText = await fetchWithTimeout(fetchImpl, shaUrl, timeoutMs, response => response.text())
+  const shaText = (await fetchWithTimeout(fetchImpl, shaUrl, timeoutMs, maxSha256Bytes)).toString('utf8')
   const expectedSha = parseSha256(shaText)
 
-  const buffer = Buffer.from(
-    await fetchWithTimeout(fetchImpl, binaryUrl, timeoutMs, response => response.arrayBuffer()),
-  )
+  const buffer = await fetchWithTimeout(fetchImpl, binaryUrl, timeoutMs, maxBytes)
   verifySha256(buffer, expectedSha)
 
   mkdirSync(dirname(targetPath), { recursive: true })
-  const tempPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`
+  const suffix = `.tmp-${process.pid}-${randomBytes(6).toString('hex')}`
+  const tempPath = `${targetPath}${suffix}`
+  const tempShaPath = `${targetPath}.sha256${suffix}`
   try {
-    writeFileSync(tempPath, buffer)
+    writeFileSync(tempPath, buffer, { flag: 'wx' })
+    writeFileSync(tempShaPath, `${expectedSha}  ${HELPER_BINARY_NAME}\n`, { flag: 'wx' })
+    // Sidecar first: a crash in between leaves either no binary or a
+    // digest mismatch against the old binary, both of which the next
+    // resolve treats as "re-download" — never a trusted binary with no
+    // sidecar to verify against.
+    renameSync(tempShaPath, `${targetPath}.sha256`)
     renameSync(tempPath, targetPath)
   } catch (error) {
     try { rmSync(tempPath, { force: true }) } catch {}
+    try { rmSync(tempShaPath, { force: true }) } catch {}
     throw error
   }
   return targetPath
 }
 
-const writableErrors = new Set(['EACCES', 'EPERM', 'EROFS'])
+const writableErrors = new Set(['EACCES', 'EPERM', 'EROFS', 'EBUSY'])
 
 export async function ensureHelperBinary(options = {}) {
   const resolved = resolveHelperBinary(options)
@@ -157,10 +238,13 @@ export async function ensureHelperBinary(options = {}) {
   if (platform !== 'win32' || arch !== 'x64') {
     throw new Error(`DSH Windows 原生提醒辅助程序仅支持 win32-x64（当前为 ${platform}-${arch}）。`)
   }
+  const env = options.env ?? process.env
+  if (isHelperDownloadSkipped(env)) {
+    throw new Error('已通过 REMINDER_DSH_SKIP_HELPER_DOWNLOAD=1 禁用辅助程序下载，且未找到本地辅助程序；请安装 @kesike/reminder-dsh-win32-x64 或设置 DSH_REMINDER_HELPER_PATH。')
+  }
 
   inflightDownload ??= (async () => {
     const version = options.version ?? getPackageVersion()
-    const env = options.env ?? process.env
     const preferred = options.targetPath ?? getLocalPackageHelperPath()
     const download = options.downloadImpl ?? downloadHelperBinary
     try {

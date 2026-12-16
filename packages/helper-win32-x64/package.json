@@ -1,6 +1,6 @@
 {
   "name": "@kesike/reminder-dsh-win32-x64",
-  "version": "0.2.2",
+  "version": "0.2.6",
   "description": "Prebuilt Windows x64 native helper binary for @kesike/reminder-dsh",
   "os": [
     "win32"
@@ -18,5 +18,20 @@
     "url": "git+https://github.com/KeS1Ke/reminder-dsh.git",
     "directory": "packages/helper-win32-x64"
   },
-  "license": "MIT"
+  "homepage": "https://github.com/KeS1Ke/reminder-dsh#readme",
+  "bugs": {
+    "url": "https://github.com/KeS1Ke/reminder-dsh/issues"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "windows",
+    "notification",
+    "native-helper"
+  ],
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
 }

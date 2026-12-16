@@ -591,13 +591,14 @@ try {
   })
   await page.waitForTimeout(150)
   assert.equal(await page.evaluate(() => window.sessionOpen404Count), 1)
-  // Refocus re-probes once; 2nd 404 permanently disables further focus probes.
+  // 404 backs off instead of polling tightly, and refocus re-probes; it
+  // never permanently disables the poller.
   await page.evaluate(() => { window.setDshFocus(false); window.setDshFocus(true) })
   await page.waitForTimeout(150)
   assert.equal(await page.evaluate(() => window.sessionOpen404Count), 2)
   await page.evaluate(() => { window.setDshFocus(false); window.setDshFocus(true) })
   await page.waitForTimeout(150)
-  assert.equal(await page.evaluate(() => window.sessionOpen404Count), 2)
+  assert.equal(await page.evaluate(() => window.sessionOpen404Count), 3)
 
   assert.deepEqual(errors, [])
   console.log('Settings browser checks passed: DSH primitives & tokens, light/dark themes, section & bundle slots, undefined defaults, loading/unavailable/readonly states, unified 10-field save/cancel, validation & aria-invalid, keyboard-accessible sound upload & DELETE error surfacing, live updates, session-open 404 stop/jump.')

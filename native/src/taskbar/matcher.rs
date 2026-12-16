@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 fn is_dash(c: char) -> bool {
     matches!(c, '-' | '\u{2013}' | '\u{2014}')
 }
@@ -62,9 +64,7 @@ pub fn matches_default_title(name: &str) -> bool {
 
 pub fn match_window_title(window_title: &str, filter: &str) -> bool {
     if !filter.is_empty() {
-        return window_title
-            .to_lowercase()
-            .contains(&filter.to_lowercase());
+        return window_title.to_lowercase().contains(&filter.to_lowercase());
     }
     matches_default_title(window_title)
 }
@@ -94,6 +94,83 @@ where
         }
     }
     Ok(false)
+}
+
+/// Processes that must never count as window owners and beyond which the
+/// ancestor walk stops: every app is ultimately a child of the shell, so
+/// including e.g. explorer.exe would match unrelated shell windows whose
+/// title happens to contain the filter.
+const SHELL_PROCESSES: [&str; 12] = [
+    "explorer.exe",
+    "svchost.exe",
+    "services.exe",
+    "wininit.exe",
+    "winlogon.exe",
+    "csrss.exe",
+    "smss.exe",
+    "conhost.exe",
+    // Terminals/shells hosting a dev backend: matching their windows by
+    // title would badge the wrong app.
+    "windowsterminal.exe",
+    "pwsh.exe",
+    "powershell.exe",
+    "cmd.exe",
+];
+
+/// Ancestor pids of `host_pid` (including itself) that may own the target
+/// window: the JS host is typically a descendant of the desktop/browser
+/// process that owns the window. The walk is depth-capped, cycle-safe, and
+/// stops before shell/system processes (see `SHELL_PROCESSES`). A pid with
+/// no known exe name is still included (snapshot races), but the walk does
+/// not continue past a shell process.
+pub fn owner_chain(
+    host_pid: u32,
+    parents: &HashMap<u32, u32>,
+    exe_names: &HashMap<u32, String>,
+) -> HashSet<u32> {
+    const MAX_DEPTH: usize = 8;
+    let mut owners = HashSet::new();
+    let mut pid = host_pid;
+    for _ in 0..MAX_DEPTH {
+        if pid == 0 {
+            break;
+        }
+        if let Some(name) = exe_names.get(&pid) {
+            if SHELL_PROCESSES
+                .iter()
+                .any(|shell| name.eq_ignore_ascii_case(shell))
+            {
+                break;
+            }
+        }
+        if !owners.insert(pid) {
+            break; // cycle in a torn snapshot
+        }
+        match parents.get(&pid) {
+            Some(&ppid) if ppid != pid => pid = ppid,
+            _ => break,
+        }
+    }
+    owners
+}
+
+/// Split badge targets into (foreground target to clear, background targets
+/// to keep). Only the window the user is actually looking at loses its
+/// badge; other windows keep theirs.
+pub fn split_foreground_target<T>(
+    targets: Vec<T>,
+    is_foreground: impl Fn(&T) -> bool,
+) -> (Vec<T>, Vec<T>) {
+    let mut cleared = Vec::new();
+    let mut kept = Vec::new();
+    for target in targets {
+        if is_foreground(&target) {
+            cleared.push(target);
+        } else {
+            kept.push(target);
+        }
+    }
+    (cleared, kept)
 }
 
 #[cfg(test)]
@@ -157,5 +234,38 @@ mod tests {
         let stop = drain_control_queue([DrainEvent::Set(5)], &mut count).unwrap();
         assert!(!stop);
         assert_eq!(count, 5);
+    }
+
+    #[test]
+    fn owner_chain_stops_at_shell_and_cycles() {
+        // host(10) -> electron(9) -> explorer(1) -> ...
+        let parents: HashMap<u32, u32> = [(10, 9), (9, 1), (1, 0)].into_iter().collect();
+        let names: HashMap<u32, String> = [
+            (10, "node.exe".to_string()),
+            (9, "DeepSeek Harness.exe".to_string()),
+            (1, "explorer.exe".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let owners = owner_chain(10, &parents, &names);
+        assert_eq!(owners, [10, 9].into_iter().collect());
+
+        // Cycle does not loop forever.
+        let parents: HashMap<u32, u32> = [(2, 3), (3, 2)].into_iter().collect();
+        assert_eq!(
+            owner_chain(2, &parents, &HashMap::new()),
+            [2, 3].into_iter().collect()
+        );
+        assert!(owner_chain(0, &parents, &HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn split_foreground_keeps_background_targets() {
+        let (cleared, kept) = split_foreground_target(vec![1, 2, 3], |h| *h == 2);
+        assert_eq!(cleared, vec![2]);
+        assert_eq!(kept, vec![1, 3]);
+        let (cleared, kept) = split_foreground_target(vec![1, 2], |h| *h == 9);
+        assert!(cleared.is_empty());
+        assert_eq!(kept, vec![1, 2]);
     }
 }

@@ -226,7 +226,9 @@ test('a reply toast arms Enter-to-send, disarms when replied, and does not disar
   }) + '\n')
 
   while (fake.acks.length < 1) await new Promise(resolve => setImmediate(resolve))
+  // ack means "received": it is sent before the follow-up delivery settles.
   assert.deepEqual(fake.acks[0], { type: 'ack', id: 99, ok: true })
+  await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(received, ['继续'])
 
   const disarms = fake.commands.filter(c => c.type === 'reply-keys' && c.armed === false)
@@ -249,7 +251,7 @@ test('Windows renders distinct native approval actions without a text input', { 
   assert.doesNotMatch(result.stdout, /<input\b/)
 })
 
-test('local reply routes isolate sessions, reject empty text and acknowledge duplicate activations once', async t => {
+test('local reply routes isolate sessions, reject empty text and reject duplicate activations', async t => {
   const replies = createToastReplies(), received = []
   t.after(() => replies.dispose())
   const first = replies.register(text => received.push(['first', text]))
@@ -262,11 +264,11 @@ test('local reply routes isolate sessions, reject empty text and acknowledge dup
   assert.deepEqual(await Promise.all([
     replies.dispatch(first.argument, { reply: '请继续' }),
     replies.dispatch(first.argument, { reply: '请继续' }),
-  ]), [true, true])
+  ]), [true, false])
   assert.deepEqual(await Promise.all([
     replies.dispatch(`${decision.argument}:decision`),
     replies.dispatch(`${decision.argument}:decision`),
-  ]), [true, true])
+  ]), [true, false])
   assert.deepEqual(received, [
     ['second', '第二个会话 🐋'],
     ['first', '请继续'],

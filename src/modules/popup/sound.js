@@ -1,9 +1,10 @@
-import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 const maxSoundSeconds = 5
-const maxSoundBytes = 2 * 1024 * 1024
+export const maxSoundBytes = 2 * 1024 * 1024
 const fileNames = ['notification-sound.wav', 'notification-sound.mp3']
 
 /** Per-user plugin data. This is not a Windows system sound folder. */
@@ -11,8 +12,26 @@ export function soundDirectory() {
   return join(process.env.LOCALAPPDATA || homedir(), 'KeS1Ke', 'reminder-dsh')
 }
 
+/**
+ * The custom sound that is safe to play: a regular file within the size cap
+ * whose header parses to at most five seconds. Anything else (a directory,
+ * a truncated or forged file) is ignored so playback falls back to the
+ * default ding instead of going silent. Newest valid file wins, so a stale
+ * alternate-extension file left behind cannot shadow the latest upload.
+ */
 export function customSoundPath(dir = soundDirectory()) {
-  return fileNames.map(name => join(dir, name)).find(file => existsSync(file))
+  let best
+  for (const name of fileNames) {
+    const file = join(dir, name)
+    try {
+      const stat = statSync(file)
+      if (!stat.isFile() || stat.size === 0 || stat.size > maxSoundBytes) continue
+      const seconds = soundDurationSeconds(name, readFileSync(file))
+      if (!(seconds > 0) || seconds > maxSoundSeconds + 0.05) continue
+      if (!best || stat.mtimeMs > best.mtimeMs) best = { file, mtimeMs: stat.mtimeMs }
+    } catch { continue }
+  }
+  return best?.file
 }
 
 export function removeCustomSound(dir = soundDirectory()) {
@@ -38,22 +57,40 @@ function wavSeconds(bytes) {
   if (bytes.length < 44 || bytes.toString('ascii', 0, 4) !== 'RIFF' || bytes.toString('ascii', 8, 12) !== 'WAVE') {
     throw new Error('无法读取 wav 音效')
   }
-  let offset = 12, byteRate = 0, dataSize = 0
+  let offset = 12, fmt, dataSize = 0, seenData = false
   while (offset + 8 <= bytes.length) {
     const id = bytes.toString('ascii', offset, offset + 4)
     const size = bytes.readUInt32LE(offset + 4)
     const start = offset + 8
-    if (id === 'fmt ' && size >= 16 && start + 16 <= bytes.length) byteRate = bytes.readUInt32LE(start + 8)
-    else if (id === 'data') {
-      if (size > bytes.length - start) throw new Error('无法读取 wav 音效')
+    if (size > bytes.length - start) throw new Error('无法读取 wav 音效')
+    if (id === 'fmt ') {
+      // Duplicate fmt/data chunks let a forged file hide a long clip
+      // behind a short trailing chunk; reject them outright.
+      if (fmt || size < 16) throw new Error('无法读取 wav 音效')
+      fmt = {
+        audioFormat: bytes.readUInt16LE(start),
+        channels: bytes.readUInt16LE(start + 2),
+        sampleRate: bytes.readUInt32LE(start + 4),
+        bitsPerSample: bytes.readUInt16LE(start + 14),
+      }
+    } else if (id === 'data') {
+      if (seenData) throw new Error('无法读取 wav 音效')
+      seenData = true
       dataSize = size
-      break
     }
     offset = start + size + (size % 2)
     if (offset < start) break
   }
-  if (!byteRate || !dataSize) throw new Error('无法读取 wav 音效')
-  return dataSize / byteRate
+  // Duration comes from the sampling parameters, never the header byteRate,
+  // which a forged file can inflate to hide a long clip.
+  // Only uncompressed PCM / IEEE float: compressed formats (ADPCM, MP3-in-WAV)
+  // would make the byte-count duration meaningless.
+  if (!fmt || !dataSize || ![1, 3].includes(fmt.audioFormat) || !fmt.channels || fmt.channels > 32 || !fmt.sampleRate
+    || ![8, 16, 24, 32].includes(fmt.bitsPerSample)) {
+    throw new Error('无法读取 wav 音效')
+  }
+  const bytesPerSecond = fmt.sampleRate * fmt.channels * (fmt.bitsPerSample / 8)
+  return dataSize / bytesPerSecond
 }
 
 function id3End(bytes) {
@@ -109,20 +146,21 @@ export function saveCustomSound(name, bytes, dir = soundDirectory()) {
   const ext = extension(name)
   mkdirSync(dir, { recursive: true })
   const target = join(dir, `notification-sound.${ext}`)
-  const temporary = `${target}.tmp`
-  // Remove any alternate extension first so an in-use file aborts cleanly without leaving two files on disk.
+  const temporary = `${target}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`
+  try {
+    writeFileSync(temporary, body, { flag: 'wx' })
+    renameSync(temporary, target)
+  } catch (error) {
+    try { rmSync(temporary, { force: true }) } catch {}
+    rethrowBusy(error)
+  }
+  // Only after the new sound is safely in place, drop the alternate
+  // extension. A leftover that cannot be removed is harmless: the newest
+  // valid file wins in customSoundPath.
   for (const fileName of fileNames) {
     const file = join(dir, fileName)
     if (file === target) continue
-    try { rmSync(file, { force: true }) }
-    catch (error) { rethrowBusy(error) }
-  }
-  try {
-    writeFileSync(temporary, body)
-    copyFileSync(temporary, target)
-  } catch (error) { rethrowBusy(error) }
-  finally {
-    try { rmSync(temporary, { force: true }) } catch {}
+    try { rmSync(file, { force: true }) } catch {}
   }
   return target
 }

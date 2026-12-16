@@ -7,10 +7,22 @@ import { createTaskbarNotifier } from '../src/modules/taskbar/windows.js'
 import { Config, createTaskbarModule } from '../src/modules/taskbar/index.js'
 import { resolveHelperBinary } from '../src/native-helper.js'
 
+function drain(stream) {
+  const chunks = []
+  let chunk
+  while ((chunk = stream.read()) !== null) chunks.push(chunk)
+  return chunks.length ? Buffer.concat(chunks) : null
+}
+
 function rig() {
   const calls = []
+  const errors = []
   let enabled = true
-  const notifier = createTaskbarNotifier({ isEnabled: () => enabled, getWindowTitle: () => 'DSH " $() 中文' }, (exe, args, options) => {
+  const notifier = createTaskbarNotifier({
+    isEnabled: () => enabled,
+    getWindowTitle: () => 'DSH " $() 中文',
+    onError: error => errors.push(error),
+  }, (exe, args, options) => {
     const child = new EventEmitter()
     child.stdin = new PassThrough()
     child.stderr = new PassThrough()
@@ -19,7 +31,7 @@ function rig() {
     return child
   })
   return {
-    calls, notifier,
+    calls, errors, notifier,
     get child() { return calls.at(-1).child },
     launches: () => calls.length,
     invocation: () => { const { exe, args, options } = calls.at(-1); return [exe, args, options] },
@@ -73,37 +85,46 @@ test('one disposed main session does not cancel another main session taskbar rem
   const h = rig(), a = new AbortController(), b = new AbortController()
   const first = h.notifier.notify({ signal: a.signal })
   const second = h.notifier.notify({ signal: b.signal })
-  h.child.stdin.read()
+  drain(h.child.stdin)
   a.abort()
   await first
-  assert.equal(h.child.stdin.read(), null)
+  assert.equal(drain(h.child.stdin), null)
   b.abort()
   await second
-  assert.deepEqual(JSON.parse(h.child.stdin.read()), { type: 'stop' })
+  assert.deepEqual(JSON.parse(drain(h.child.stdin)), { type: 'stop' })
   h.child.emit('close', 0)
 })
 
-test('taskbar spawn and target lookup failures are reported', async () => {
-  const h = rig(), pending = h.notifier.notify()
+test('taskbar notify resolves once the count is submitted; later failures go to onError', async () => {
+  const h = rig()
+  // Resolves promptly even though the badge helper keeps running.
+  await h.notifier.notify()
   h.child.stderr.write('未找到 DSH 窗口')
   h.child.emit('close', 1)
-  await assert.rejects(pending, /未找到 DSH 窗口/)
-  const missing = rig(), result = missing.notifier.notify()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.match(h.errors[0].message, /未找到 DSH 窗口/)
+  const missing = rig()
+  await missing.notifier.notify()
   missing.child.emit('error', Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))
-  await assert.rejects(result, /任务栏辅助程序/)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.match(missing.errors[0].message, /任务栏辅助程序/)
 })
 
 test('taskbar early exit with stderr preserves the real failure when stdin hits EPIPE, and clean exit ignores EPIPE', async () => {
-  const h = rig(), first = h.notifier.notify()
+  const h = rig()
+  await h.notifier.notify()
   h.child.stderr.write('未找到 DSH 窗口')
   h.child.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }))
   h.child.emit('close', 1)
-  await assert.rejects(first, /未找到 DSH 窗口/)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.match(h.errors[0].message, /未找到 DSH 窗口/)
 
-  const clean = rig(), second = clean.notifier.notify()
+  const clean = rig()
+  await clean.notifier.notify()
   clean.child.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }))
   clean.child.emit('close', 0)
-  await second
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(clean.errors, [])
 })
 
 test('taskbar disabled by default does not start a process', async () => {
@@ -142,7 +163,7 @@ test('concurrent taskbar notifications share a single async helper download and 
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(ensureCalls, 1)
   assert.equal(calls.length, 1)
-  const sent = calls[0].child.stdin.read().toString('utf8').trim().split('\n').map(line => JSON.parse(line))
+  const sent = drain(calls[0].child.stdin).toString('utf8').trim().split('\n').map(line => JSON.parse(line))
   assert.deepEqual(sent, [
     { hostPid: process.pid, windowTitle: 'DSH', count: 1, maxMinutes: 120 },
     { type: 'set', count: 2 },

@@ -22,17 +22,9 @@ fn send_mci(cmd: &str) -> u32 {
     unsafe { mciSendStringW(w.as_ptr(), ptr::null_mut(), 0, ptr::null_mut()) }
 }
 
-fn play_blocking(open_cmd: &str, alias: &str) {
-    if send_mci(open_cmd) != 0 {
-        return;
-    }
-    let _ = send_mci(&format!("play {alias} wait"));
-    let _ = send_mci(&format!("close {alias}"));
-}
-
-pub fn play_sound(path: &str, async_play: bool) {
+fn play_blocking(path: &str) -> bool {
     if path.contains(['\r', '\n', '"']) || !Path::new(path).is_file() {
-        return;
+        return false;
     }
     let seq = SOUND_SEQ.fetch_add(1, Ordering::Relaxed);
     let alias = format!("dsh{}_{seq}", std::process::id());
@@ -41,12 +33,29 @@ pub fn play_sound(path: &str, async_play: bool) {
     } else {
         "waveaudio"
     };
-    let open_cmd = format!(r#"open "{path}" type {kind} alias {alias}"#);
+    if send_mci(&format!(r#"open "{path}" type {kind} alias {alias}"#)) != 0 {
+        return false;
+    }
+    let played = send_mci(&format!("play {alias} wait")) == 0;
+    let _ = send_mci(&format!("close {alias}"));
+    played
+}
+
+/// Play `path`, falling back to `fallback` in-process when playback fails.
+/// (The JS host cannot observe MCI failures, so a JS-side retry never fired.)
+pub fn play_sound(path: &str, fallback: Option<&str>, async_play: bool) {
+    let path = path.to_string();
+    let fallback = fallback.map(ToString::to_string);
+    let run = move || {
+        if !play_blocking(&path) {
+            if let Some(fallback) = fallback.as_deref().filter(|f| *f != path) {
+                let _ = play_blocking(fallback);
+            }
+        }
+    };
     if async_play {
-        std::thread::spawn(move || {
-            play_blocking(&open_cmd, &alias);
-        });
+        std::thread::spawn(run);
     } else {
-        play_blocking(&open_cmd, &alias);
+        run();
     }
 }

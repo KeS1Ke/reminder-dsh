@@ -17,6 +17,9 @@ export function apply(ctx, config = Config({})) {
     child.effect(() => child.settings.configure({ auto: false }, ctx.fiber))
   })
   if (process.platform !== 'win32') {
+    // Settings stay available; the client detects the missing sound /
+    // session-open routes (404) and disables those entries instead of
+    // offering uploads that can never take effect.
     ctx.logger(name).warn('Windows 提醒仅在 Windows 本机后端生效；设置入口仍可使用。')
     return
   }
@@ -24,10 +27,14 @@ export function apply(ctx, config = Config({})) {
 }
 
 /** Share only completion detection; each module keeps its own configuration and lifecycle. */
-export function startReminderRuntime(ctx, config, modules = {
-  taskbar: createTaskbarModule(config.taskbar), popup: createPopupModule(ctx, config.popup),
-}) {
+export function startReminderRuntime(ctx, config, modules) {
   const logger = ctx.logger(name)
+  modules ??= {
+    taskbar: createTaskbarModule(config.taskbar, undefined, error => {
+      logger.warn(`taskbar 提醒失败：${error instanceof Error ? error.message : String(error)}`)
+    }),
+    popup: createPopupModule(ctx, config.popup),
+  }
   ctx.effect(() => () => { for (const module of Object.values(modules)) module.dispose() })
   ctx.on('loader/volatile-update', () => { for (const module of Object.values(modules)) module.update() })
   if (modules.popup.notifyApproval) {

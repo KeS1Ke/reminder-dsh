@@ -13,12 +13,13 @@ pub mod sound;
 pub mod toast;
 
 #[cfg(windows)]
-use std::io::{self, BufRead, BufWriter, Write};
+use std::io::{self, BufReader, BufWriter, Write};
 #[cfg(windows)]
 use std::sync::{mpsc, Arc, Mutex};
 
+use crate::protocol::ShowToastPayload;
 #[cfg(windows)]
-use crate::protocol::{ShowToastPayload, ToastCommand, ToastEvent};
+use crate::protocol::{read_line_capped, ToastCommand, ToastEvent, MAX_STDIN_LINE_BYTES};
 #[cfg(windows)]
 use crate::win32::ComGuard;
 
@@ -43,7 +44,7 @@ pub fn run_toast_host(assets_dir: Option<String>) -> Result<(), String> {
     };
 
     activator::serve(assets_dir.clone(), Arc::clone(&emit))?;
-    let _ = emit(&ToastEvent::Ready);
+    let _ = emit(&ToastEvent::ready());
 
     let (show_tx, show_rx) = mpsc::channel::<ShowToastPayload>();
     let show_emit = Arc::clone(&emit);
@@ -70,13 +71,47 @@ pub fn run_toast_host(assets_dir: Option<String>) -> Result<(), String> {
     });
 
     let stdin = io::stdin();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else {
-            break;
+    let mut reader = BufReader::new(stdin.lock());
+    loop {
+        let line = match read_line_capped(&mut reader, MAX_STDIN_LINE_BYTES) {
+            Ok(Some(Ok(line))) => line,
+            Ok(Some(Err(()))) => {
+                let _ = emit(&ToastEvent::Error {
+                    id: None,
+                    error: format!(
+                        "Toast command exceeds {MAX_STDIN_LINE_BYTES} bytes and was discarded"
+                    ),
+                });
+                continue;
+            }
+            Ok(None) => break,
+            Err(_) => break,
         };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
+        }
+        // Distinguish unknown commands (explicit error event) from known
+        // commands with malformed fields.
+        let parsed_value = serde_json::from_str::<serde_json::Value>(trimmed);
+        if let Ok(value) = &parsed_value {
+            match value.get("type").and_then(|t| t.as_str()) {
+                Some("show" | "reply-keys" | "ack") => {}
+                Some(other) => {
+                    let _ = emit(&ToastEvent::Error {
+                        id: value.get("id").and_then(|x| x.as_u64()),
+                        error: format!("Unknown toast command: {other}"),
+                    });
+                    continue;
+                }
+                None => {
+                    let _ = emit(&ToastEvent::Error {
+                        id: value.get("id").and_then(|x| x.as_u64()),
+                        error: "Toast command is missing a string \"type\" field".to_string(),
+                    });
+                    continue;
+                }
+            }
         }
         match serde_json::from_str::<ToastCommand>(trimmed) {
             Ok(ToastCommand::ReplyKeys { armed }) => {
@@ -89,8 +124,17 @@ pub fn run_toast_host(assets_dir: Option<String>) -> Result<(), String> {
             Ok(ToastCommand::Ack { id, ok }) => {
                 activator::resolve_ack(id, ok);
             }
-            Ok(ToastCommand::Show(payload)) => {
+            Ok(ToastCommand::Show(mut payload)) => {
                 let id = payload.id;
+                payload.sanitize();
+                if let Err(err) = payload.validate_limits() {
+                    let _ = emit(&ToastEvent::ShowResult {
+                        id,
+                        ok: false,
+                        error: Some(err),
+                    });
+                    continue;
+                }
                 if show_tx.send(payload).is_err() {
                     let _ = emit(&ToastEvent::ShowResult {
                         id,
@@ -100,17 +144,28 @@ pub fn run_toast_host(assets_dir: Option<String>) -> Result<(), String> {
                 }
             }
             Err(err) => {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                    if let Some(id) = v.get("id").and_then(|x| x.as_u64()) {
+                // Only a malformed *show* may answer with ShowResult: ack and
+                // reply-keys ids live in a different namespace, and a
+                // ShowResult for their id would kill an in-flight show.
+                let value = parsed_value.as_ref().ok();
+                let is_show =
+                    value.and_then(|v| v.get("type").and_then(|t| t.as_str())) == Some("show");
+                let id = value.and_then(|v| v.get("id").and_then(|x| x.as_u64()));
+                match (is_show, id) {
+                    (true, Some(id)) => {
                         let _ = emit(&ToastEvent::ShowResult {
                             id,
                             ok: false,
                             error: Some(format!("Invalid toast command: {err}")),
                         });
-                        continue;
+                    }
+                    _ => {
+                        let _ = emit(&ToastEvent::Error {
+                            id,
+                            error: format!("Invalid toast command: {err}"),
+                        });
                     }
                 }
-                eprintln!("Invalid toast command: {err}");
             }
         }
     }
@@ -126,16 +181,32 @@ pub fn run_toast_host(_assets_dir: Option<String>) -> Result<(), String> {
     Err("toast-host is only supported on Windows.".to_string())
 }
 
+/// Read the validate payload as bytes and enforce the size cap before
+/// UTF-8 decoding, so an over-limit payload reports the limit instead of
+/// a spurious invalid-UTF-8 error from a split multi-byte character.
+fn read_validate_payload() -> Result<ShowToastPayload, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .take((crate::protocol::MAX_STDIN_LINE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed to read stdin: {e}"))?;
+    if bytes.len() > crate::protocol::MAX_STDIN_LINE_BYTES {
+        return Err("Toast payload exceeds the size limit".to_string());
+    }
+    let input = String::from_utf8(bytes)
+        .map_err(|e| format!("Failed to read stdin: invalid UTF-8 ({e})"))?;
+    let mut payload: ShowToastPayload =
+        serde_json::from_str(input.trim()).map_err(|e| format!("Invalid JSON payload: {e}"))?;
+    payload.sanitize();
+    payload.validate_limits()?;
+    Ok(payload)
+}
+
 #[cfg(windows)]
 pub fn run_validate_toast(assets_dir: Option<String>) -> Result<(), String> {
-    use std::io::Read;
     let _com = ComGuard::new_mta()?;
-    let mut input = String::new();
-    io::stdin()
-        .read_to_string(&mut input)
-        .map_err(|e| format!("Failed to read stdin: {e}"))?;
-    let payload: ShowToastPayload =
-        serde_json::from_str(input.trim()).map_err(|e| format!("Invalid JSON payload: {e}"))?;
+    let payload = read_validate_payload()?;
     let (_app_id, _assets, doc) = toast::build_toast_document(&payload, assets_dir.as_deref())?;
     let xml = doc
         .GetXml()
@@ -147,13 +218,7 @@ pub fn run_validate_toast(assets_dir: Option<String>) -> Result<(), String> {
 
 #[cfg(not(windows))]
 pub fn run_validate_toast(assets_dir: Option<String>) -> Result<(), String> {
-    use std::io::Read;
-    let mut input = String::new();
-    io::stdin()
-        .read_to_string(&mut input)
-        .map_err(|e| format!("Failed to read stdin: {e}"))?;
-    let payload: ShowToastPayload =
-        serde_json::from_str(input.trim()).map_err(|e| format!("Invalid JSON payload: {e}"))?;
+    let payload = read_validate_payload()?;
     let _ = xml::validate_app_id(payload.app_id.as_deref()).map_err(str::to_string)?;
     let icon = assets_dir
         .or(payload.assets_dir)
@@ -179,8 +244,22 @@ pub fn run_validate_toast(assets_dir: Option<String>) -> Result<(), String> {
         reply_placeholder: payload.reply_placeholder.as_deref(),
         reply_label: payload.reply_label.as_deref(),
         approval: &approval_vec,
-        has_sound: payload.sound.as_deref().is_some_and(|s| !s.is_empty()),
+        has_sound: payload.sound.as_deref().is_some_and(|s| !s.is_empty())
+            || payload
+                .fallback_sound
+                .as_deref()
+                .is_some_and(|s| !s.is_empty()),
     });
     println!("{out}");
     Ok(())
+}
+
+#[cfg(windows)]
+pub fn run_cleanup(all: bool) -> Result<(), String> {
+    identity::cleanup_toast_identity(all)
+}
+
+#[cfg(not(windows))]
+pub fn run_cleanup(_all: bool) -> Result<(), String> {
+    Err("--cleanup is only supported on Windows.".to_string())
 }

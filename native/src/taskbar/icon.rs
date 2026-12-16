@@ -73,8 +73,11 @@ extern "system" {
     fn GdipDeleteFont(font: *mut c_void) -> i32;
 
     fn GdipStringFormatGetGenericTypographic(format: *mut *mut c_void) -> i32;
-    fn GdipCreateStringFormat(format_attributes: i32, language: u16, format: *mut *mut c_void)
-        -> i32;
+    fn GdipCreateStringFormat(
+        format_attributes: i32,
+        language: u16,
+        format: *mut *mut c_void,
+    ) -> i32;
     fn GdipDeleteStringFormat(format: *mut c_void) -> i32;
     fn GdipSetStringFormatAlign(format: *mut c_void, align: i32) -> i32;
     fn GdipSetStringFormatLineAlign(format: *mut c_void, align: i32) -> i32;
@@ -261,7 +264,14 @@ pub fn render_badge_icon(value: i32) -> Result<isize, String> {
     let mut bitmap: *mut c_void = ptr::null_mut();
     check_gdip(
         unsafe {
-            GdipCreateBitmapFromScan0(size, size, 0, PIXEL_FORMAT_32BPP_ARGB, ptr::null_mut(), &mut bitmap)
+            GdipCreateBitmapFromScan0(
+                size,
+                size,
+                0,
+                PIXEL_FORMAT_32BPP_ARGB,
+                ptr::null_mut(),
+                &mut bitmap,
+            )
         },
         "GdipCreateBitmapFromScan0",
     )?;

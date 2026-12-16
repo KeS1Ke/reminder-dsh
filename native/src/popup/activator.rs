@@ -5,19 +5,44 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::instance::{activator_clsid_u128, current_instance, is_known_app_id_for};
 use crate::popup::reply_keys;
 use crate::popup::toast::show_failure_toast;
-use crate::protocol::{is_known_app_id, parse_activation_route, ActivateInput, RouteKind, ToastEvent};
+use crate::protocol::{parse_activation_route, ActivateInput, RouteKind, ToastEvent};
 use crate::win32::{
     from_wide_ptr, open_protocol_url, CoRegisterClassObject, CoRevokeClassObject, RawGuid,
 };
 
-const CLSID_ACTIVATOR: RawGuid = RawGuid {
-    data1: 0xBD86_FD58,
-    data2: 0xA2BF,
-    data3: 0x430E,
-    data4: [0xA8, 0xD9, 0x8D, 0x20, 0x23, 0x8E, 0xD6, 0x1A],
-};
+/// The CLSID this process registers as the toast activator: the legacy
+/// fixed CLSID, or the per-instance derived one when
+/// `REMINDER_DSH_INSTANCE_ID` is set. `popup::identity` writes the same
+/// value into the registry/shortcut, so registration and activation agree.
+fn clsid_activator() -> RawGuid {
+    let u = activator_clsid_u128(current_instance());
+    RawGuid {
+        data1: (u >> 96) as u32,
+        data2: (u >> 80) as u16,
+        data3: (u >> 64) as u16,
+        data4: [
+            (u >> 56) as u8,
+            (u >> 48) as u8,
+            (u >> 40) as u8,
+            (u >> 32) as u8,
+            (u >> 24) as u8,
+            (u >> 16) as u8,
+            (u >> 8) as u8,
+            u as u8,
+        ],
+    }
+}
+
+/// How long a reply/decision activation waits for the JS host's ack. The
+/// ack means "processed", not just "received" (there is no separate
+/// received signal in protocol v1), so this must cover the host routing
+/// the reply/decision; 3s is the compromise between a prompt failure
+/// toast and false failures on a slow host (was 5s). The Open route does
+/// not wait at all: its ack result is ignored.
+const ACK_TIMEOUT: Duration = Duration::from_secs(3);
 
 const IID_IUNKNOWN: RawGuid = RawGuid {
     data1: 0x0000_0000,
@@ -113,7 +138,7 @@ static CLASS_FACTORY_VTBL: IClassFactoryVtbl = IClassFactoryVtbl {
     lock_server: factory_lock_server,
 };
 
-unsafe extern "system" fn factory_query_interface(
+unsafe fn factory_query_interface_inner(
     this: *mut c_void,
     riid: *const RawGuid,
     ppv: *mut *mut c_void,
@@ -134,22 +159,36 @@ unsafe extern "system" fn factory_query_interface(
     E_NOINTERFACE
 }
 
-unsafe extern "system" fn factory_add_ref(this: *mut c_void) -> u32 {
+unsafe fn factory_add_ref_inner(this: *mut c_void) -> u32 {
     let obj = &*(this as *const ComClassFactory);
-    obj.ref_count.fetch_add(1, Ordering::Relaxed) + 1
+    obj.ref_count
+        .fetch_add(1, Ordering::Relaxed)
+        .wrapping_add(1)
 }
 
-unsafe extern "system" fn factory_release(this: *mut c_void) -> u32 {
+unsafe fn factory_release_inner(this: *mut c_void) -> u32 {
     let obj = &*(this as *const ComClassFactory);
-    let prev = obj.ref_count.fetch_sub(1, Ordering::Release);
+    // Saturating: a spurious extra Release must not wrap the count.
+    let mut prev = obj.ref_count.load(Ordering::Relaxed);
+    loop {
+        match obj.ref_count.compare_exchange_weak(
+            prev,
+            prev.saturating_sub(1),
+            Ordering::Release,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => break,
+            Err(actual) => prev = actual,
+        }
+    }
     if prev == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this as *mut ComClassFactory));
     }
-    prev - 1
+    prev.saturating_sub(1)
 }
 
-unsafe extern "system" fn factory_create_instance(
+unsafe fn factory_create_instance_inner(
     _this: *mut c_void,
     outer: *mut c_void,
     riid: *const RawGuid,
@@ -171,7 +210,7 @@ unsafe extern "system" fn factory_create_instance(
     hr
 }
 
-unsafe extern "system" fn factory_lock_server(_this: *mut c_void, _locked: i32) -> i32 {
+unsafe fn factory_lock_server_inner(_this: *mut c_void, _locked: i32) -> i32 {
     S_OK
 }
 
@@ -203,7 +242,7 @@ static ACTIVATOR_VTBL: INotificationActivationCallbackVtbl = INotificationActiva
     activate: activator_activate,
 };
 
-unsafe extern "system" fn activator_query_interface(
+unsafe fn activator_query_interface_inner(
     this: *mut c_void,
     riid: *const RawGuid,
     ppv: *mut *mut c_void,
@@ -224,19 +263,92 @@ unsafe extern "system" fn activator_query_interface(
     E_NOINTERFACE
 }
 
-unsafe extern "system" fn activator_add_ref(this: *mut c_void) -> u32 {
+unsafe fn activator_add_ref_inner(this: *mut c_void) -> u32 {
     let obj = &*(this as *const ComToastActivator);
-    obj.ref_count.fetch_add(1, Ordering::Relaxed) + 1
+    obj.ref_count
+        .fetch_add(1, Ordering::Relaxed)
+        .wrapping_add(1)
 }
 
-unsafe extern "system" fn activator_release(this: *mut c_void) -> u32 {
+unsafe fn activator_release_inner(this: *mut c_void) -> u32 {
     let obj = &*(this as *const ComToastActivator);
-    let prev = obj.ref_count.fetch_sub(1, Ordering::Release);
+    // Saturating: a spurious extra Release must not wrap the count.
+    let mut prev = obj.ref_count.load(Ordering::Relaxed);
+    loop {
+        match obj.ref_count.compare_exchange_weak(
+            prev,
+            prev.saturating_sub(1),
+            Ordering::Release,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => break,
+            Err(actual) => prev = actual,
+        }
+    }
     if prev == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this as *mut ComToastActivator));
     }
-    prev - 1
+    prev.saturating_sub(1)
+}
+
+// COM callbacks must never unwind across the FFI boundary.
+unsafe extern "system" fn factory_query_interface(
+    this: *mut c_void,
+    riid: *const RawGuid,
+    ppv: *mut *mut c_void,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        factory_query_interface_inner(this, riid, ppv)
+    }))
+    .unwrap_or(E_NOINTERFACE)
+}
+unsafe extern "system" fn factory_add_ref(this: *mut c_void) -> u32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| factory_add_ref_inner(this)))
+        .unwrap_or(1)
+}
+unsafe extern "system" fn factory_release(this: *mut c_void) -> u32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| factory_release_inner(this)))
+        .unwrap_or(0)
+}
+unsafe extern "system" fn factory_create_instance(
+    this: *mut c_void,
+    outer: *mut c_void,
+    riid: *const RawGuid,
+    ppv: *mut *mut c_void,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        factory_create_instance_inner(this, outer, riid, ppv)
+    }))
+    .unwrap_or(E_NOINTERFACE)
+}
+unsafe extern "system" fn factory_lock_server(this: *mut c_void, locked: i32) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        factory_lock_server_inner(this, locked)
+    }))
+    .unwrap_or(S_OK)
+}
+unsafe extern "system" fn activator_query_interface(
+    this: *mut c_void,
+    riid: *const RawGuid,
+    ppv: *mut *mut c_void,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        activator_query_interface_inner(this, riid, ppv)
+    }))
+    .unwrap_or(E_NOINTERFACE)
+}
+unsafe extern "system" fn activator_add_ref(this: *mut c_void) -> u32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        activator_add_ref_inner(this)
+    }))
+    .unwrap_or(1)
+}
+unsafe extern "system" fn activator_release(this: *mut c_void) -> u32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        activator_release_inner(this)
+    }))
+    .unwrap_or(0)
 }
 
 unsafe extern "system" fn activator_activate(
@@ -250,8 +362,10 @@ unsafe extern "system" fn activator_activate(
         let app_id = from_wide_ptr(app_user_model_id);
         let arguments = from_wide_ptr(invoked_args);
         let mut reply_text: Option<String> = None;
+        // Toasts carry at most a handful of inputs; cap the scan so a
+        // bogus count cannot walk arbitrary memory.
         if !data.is_null() && count > 0 {
-            let items = std::slice::from_raw_parts(data, count as usize);
+            let items = std::slice::from_raw_parts(data, (count as usize).min(64));
             for item in items {
                 if from_wide_ptr(item.key) == "reply" {
                     reply_text = Some(from_wide_ptr(item.value));
@@ -264,10 +378,27 @@ unsafe extern "system" fn activator_activate(
     S_OK
 }
 
+/// Emit an activation whose ack result nobody consumes (Open route):
+/// deliver synchronously to stdout, but do not block the COM callback
+/// waiting for an ack that would be thrown away. A late ack for this id
+/// is a no-op in `resolve_ack`.
+fn deliver_no_ack(state: &Arc<ActivatorState>, argument: &str) {
+    if state.shutting_down.load(Ordering::Acquire) {
+        return;
+    }
+    let id = state.next_id.fetch_add(1, Ordering::Relaxed);
+    let _ = (state.emit)(&ToastEvent::Activate {
+        id,
+        argument: argument.to_string(),
+        input: None,
+    });
+}
+
 fn deliver_and_wait_ack(
     state: &Arc<ActivatorState>,
     argument: &str,
     input: Option<ActivateInput>,
+    timeout: Duration,
 ) -> bool {
     if state.shutting_down.load(Ordering::Acquire) {
         return false;
@@ -295,7 +426,7 @@ fn deliver_and_wait_ack(
         return false;
     }
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + timeout;
     let acked = if let Ok(mut guard) = waiter.result.lock() {
         while guard.is_none() && !state.shutting_down.load(Ordering::Acquire) {
             let now = Instant::now();
@@ -323,7 +454,7 @@ fn deliver_and_wait_ack(
 }
 
 fn handle_activation(app_id: &str, arguments: &str, reply_text: Option<String>) {
-    if !is_known_app_id(app_id) {
+    if !is_known_app_id_for(app_id, current_instance()) {
         return;
     }
     let Some(kind) = parse_activation_route(arguments) else {
@@ -335,11 +466,13 @@ fn handle_activation(app_id: &str, arguments: &str, reply_text: Option<String>) 
 
     match kind {
         RouteKind::Open => {
-            let _ = deliver_and_wait_ack(&state, arguments, None);
+            // Open the app first so the click feels instant, then notify
+            // the host without waiting for its (ignored) ack.
             open_protocol_url("dsh://open");
+            deliver_no_ack(&state, arguments);
         }
         RouteKind::Decision => {
-            let ok = deliver_and_wait_ack(&state, arguments, None);
+            let ok = deliver_and_wait_ack(&state, arguments, None, ACK_TIMEOUT);
             if !ok {
                 show_failure_toast(true, state.assets_dir.as_deref());
             }
@@ -349,7 +482,12 @@ fn handle_activation(app_id: &str, arguments: &str, reply_text: Option<String>) 
                 .as_deref()
                 .is_some_and(|t| !t.trim().is_empty() && t.encode_utf16().count() <= 8000);
             let ok = if valid {
-                deliver_and_wait_ack(&state, arguments, Some(ActivateInput { reply: reply_text }))
+                deliver_and_wait_ack(
+                    &state,
+                    arguments,
+                    Some(ActivateInput { reply: reply_text }),
+                    ACK_TIMEOUT,
+                )
             } else {
                 false
             };
@@ -364,7 +502,11 @@ pub fn resolve_ack(id: u64, ok: bool) {
     let Some(state) = current_state() else {
         return;
     };
-    let waiter = state.pending.lock().ok().and_then(|mut map| map.remove(&id));
+    let waiter = state
+        .pending
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&id));
     if let Some(waiter) = waiter {
         if let Ok(mut guard) = waiter.result.lock() {
             *guard = Some(ok);
@@ -394,9 +536,10 @@ pub fn serve(assets_dir: Option<String>, emit: EventSender) -> Result<(), String
     })) as *mut c_void;
 
     let mut cookie: u32 = 0;
+    let clsid = clsid_activator();
     let hr = unsafe {
         CoRegisterClassObject(
-            &CLSID_ACTIVATOR,
+            &clsid,
             factory as *const c_void,
             CLSCTX_LOCAL_SERVER,
             REGCLS_MULTIPLEUSE,

@@ -1,3 +1,4 @@
+mod instance;
 mod popup;
 mod protocol;
 mod taskbar;
@@ -6,7 +7,7 @@ mod win32;
 
 fn print_help() {
     println!(
-        "dsh-reminder-helper {}\n\nUsage:\n  dsh-reminder-helper toast-host [--assets-dir <dir>]\n  dsh-reminder-helper taskbar-badge\n  dsh-reminder-helper --validate-toast [--assets-dir <dir>]\n  dsh-reminder-helper --drain-self-test\n  dsh-reminder-helper --validate-taskbar\n  dsh-reminder-helper --help | -h\n  dsh-reminder-helper --version | -V",
+        "dsh-reminder-helper {}\n\nUsage:\n  dsh-reminder-helper toast-host [--assets-dir <dir>]\n  dsh-reminder-helper taskbar-badge\n  dsh-reminder-helper --validate-toast [--assets-dir <dir>]\n  dsh-reminder-helper --drain-self-test\n  dsh-reminder-helper --validate-taskbar\n  dsh-reminder-helper --cleanup [--all]\n  dsh-reminder-helper --help | -h\n  dsh-reminder-helper --version | -V",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -64,6 +65,16 @@ fn run() -> Result<(), String> {
                 return Err(format!("Unknown argument: {}", args[1]));
             }
             taskbar::run_drain_self_test()
+        }
+        "--cleanup" => {
+            // --all also removes every per-instance identity the JS host
+            // derived (the default derived id is not knowable by hand).
+            let all = match args.len() {
+                1 => false,
+                2 if args[1] == "--all" => true,
+                _ => return Err(format!("Unknown argument: {}", args[1])),
+            };
+            popup::run_cleanup(all)
         }
         "--validate-taskbar" => {
             if args.len() > 1 {

@@ -62,15 +62,16 @@ pub fn run_validate_taskbar() -> Result<(), String> {
 
 #[cfg(windows)]
 pub fn run_taskbar_badge() -> Result<(), String> {
-    use std::io::{self, BufRead};
+    use std::io::{self, BufReader};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    use crate::protocol::{BadgeControl, BadgeStart};
+    use crate::protocol::{read_line_capped, BadgeControl, BadgeStart, MAX_STDIN_LINE_BYTES};
     use crate::taskbar::icon::GdiplusGuard;
+    use crate::taskbar::matcher::split_foreground_target;
     use crate::taskbar::overlay::{BadgeOverlayState, TaskbarListHandle};
     use crate::taskbar::window::{
-        collect_owner_pids, find_target_windows, get_foreground_window, is_window,
+        collect_owner_pids, find_target_windows, get_foreground_window, is_same_window,
     };
     use crate::win32::ComGuard;
 
@@ -79,13 +80,16 @@ pub fn run_taskbar_badge() -> Result<(), String> {
     let list = TaskbarListHandle::create_and_init()?;
 
     let (line_tx, line_rx) = mpsc::channel::<DrainEvent>();
-    let mut stdin_lines = io::stdin().lock().lines();
-    let Some(first_res) = stdin_lines.next() else {
-        return Err("Missing initial badge payload".to_string());
+    let stdin = io::stdin();
+    let mut stdin_reader = BufReader::new(stdin.lock());
+    let first_line = match read_line_capped(&mut stdin_reader, MAX_STDIN_LINE_BYTES) {
+        Ok(Some(Ok(line))) => line,
+        Ok(Some(Err(()))) => return Err("Initial badge payload exceeds the size limit".to_string()),
+        Ok(None) => return Err("Missing initial badge payload".to_string()),
+        Err(e) => return Err(format!("Failed to read initial payload: {e}")),
     };
-    let first_line = first_res.map_err(|e| format!("Failed to read initial payload: {e}"))?;
-    let payload: BadgeStart =
-        serde_json::from_str(first_line.trim()).map_err(|e| format!("Invalid badge payload: {e}"))?;
+    let payload: BadgeStart = serde_json::from_str(first_line.trim())
+        .map_err(|e| format!("Invalid badge payload: {e}"))?;
 
     let mut count = payload.count;
     if !(1..=999).contains(&count) {
@@ -97,12 +101,13 @@ pub fn run_taskbar_badge() -> Result<(), String> {
 
     // Spawn the non-blocking control reader before collecting owner PIDs so updates arriving during
     // startup are queued and drained before the first paint.
-    drop(stdin_lines);
+    drop(stdin_reader);
     let _reader_thread = std::thread::spawn(move || {
         let stdin = io::stdin();
-        for line in stdin.lock().lines() {
-            match line {
-                Ok(text) => {
+        let mut reader = BufReader::new(stdin.lock());
+        loop {
+            match read_line_capped(&mut reader, MAX_STDIN_LINE_BYTES) {
+                Ok(Some(Ok(text))) => {
                     let trimmed = text.trim();
                     if trimmed.is_empty() {
                         continue;
@@ -117,10 +122,18 @@ pub fn run_taskbar_badge() -> Result<(), String> {
                                 return;
                             }
                         }
-                        Err(_) => {}
+                        Err(err) => {
+                            // No stdout protocol exists for badge control;
+                            // surface it on stderr instead of silently
+                            // swallowing an unknown/malformed command.
+                            eprintln!("Invalid badge control command: {err}");
+                        }
                     }
                 }
-                Err(_) => break,
+                Ok(Some(Err(()))) => {
+                    eprintln!("Badge control command exceeds the size limit and was discarded");
+                }
+                Ok(None) | Err(_) => break,
             }
         }
         let _ = line_tx.send(DrainEvent::Eof);
@@ -135,12 +148,11 @@ pub fn run_taskbar_badge() -> Result<(), String> {
         return Ok(());
     }
 
-    let mut targets = find_target_windows(&payload.window_title, &owners)?;
-    // A window the user is already looking at needs no unread badge.
+    let targets = find_target_windows(&payload.window_title, &owners)?;
+    // A window the user is already looking at needs no unread badge, but
+    // other (background) windows keep theirs.
     let fg = get_foreground_window();
-    if targets.contains(&fg) {
-        targets.clear();
-    }
+    let (_foreground, targets) = split_foreground_target(targets, |t| t.hwnd == fg);
     if targets.is_empty() {
         return Ok(());
     }
@@ -151,11 +163,16 @@ pub fn run_taskbar_badge() -> Result<(), String> {
 
     let until = Instant::now() + Duration::from_secs_f64(payload.max_minutes * 60.0);
     while !overlay.targets.is_empty() && Instant::now() < until {
+        // Clear only the window that came to the foreground; background
+        // windows keep the badge until they are viewed or expire.
         let fg = get_foreground_window();
-        if overlay.targets.contains(&fg) {
-            break;
+        let targets = std::mem::take(&mut overlay.targets);
+        let (foreground, background) = split_foreground_target(targets, |t| t.hwnd == fg);
+        overlay.targets = background;
+        for target in foreground {
+            overlay.clear_target(target);
         }
-        overlay.targets.retain(|&hwnd| is_window(hwnd));
+        overlay.targets.retain(|&target| is_same_window(target));
         if overlay.targets.is_empty() {
             break;
         }
@@ -169,7 +186,12 @@ pub fn run_taskbar_badge() -> Result<(), String> {
             break;
         }
         if count != prev_count {
-            overlay.show_badge(count)?;
+            if let Err(err) = overlay.show_badge(count) {
+                eprintln!("Taskbar badge update failed: {err}");
+                if overlay.targets.is_empty() {
+                    break;
+                }
+            }
         }
 
         // Wait up to 150ms for the next control message so `stop` reacts immediately instead of
@@ -181,7 +203,12 @@ pub fn run_taskbar_badge() -> Result<(), String> {
                     break;
                 }
                 if count != prev {
-                    overlay.show_badge(count)?;
+                    if let Err(err) = overlay.show_badge(count) {
+                        eprintln!("Taskbar badge update failed: {err}");
+                        if overlay.targets.is_empty() {
+                            break;
+                        }
+                    }
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}

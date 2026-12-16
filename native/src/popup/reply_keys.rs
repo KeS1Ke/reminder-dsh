@@ -1,13 +1,14 @@
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::popup::reply_keys_logic::{
-    is_shell_experience_host_exe, note_input, pass_enter_to_ime, should_send,
+    arm_deadline_ms, armed_expired, is_shell_experience_host_exe, pass_enter_to_ime, should_send,
+    ReplyTextState,
 };
 use crate::win32::{
     from_wide_buf, CloseHandle, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
@@ -28,6 +29,11 @@ const REEVALUATE_ID: u32 = 0x8002;
 const LLKHF_INJECTED: u32 = 0x10;
 const KEYEVENTF_KEYUP: u32 = 2;
 const GCS_COMPSTR: u32 = 8;
+const WM_TIMER: u32 = 0x0113;
+const REEVALUATE_TIMER_ID: usize = 1;
+/// Periodic re-evaluation so an expired arm uninstalls the keyboard hook
+/// even when neither foreground nor keys change.
+const REEVALUATE_INTERVAL_MS: u32 = 15_000;
 
 #[repr(C)]
 struct KbdLlHookStruct {
@@ -55,8 +61,7 @@ struct Msg {
 }
 
 type HookProc = unsafe extern "system" fn(i32, usize, isize) -> isize;
-type WinEventProc =
-    unsafe extern "system" fn(*mut c_void, u32, *mut c_void, i32, i32, u32, u32);
+type WinEventProc = unsafe extern "system" fn(*mut c_void, u32, *mut c_void, i32, i32, u32, u32);
 
 #[link(name = "user32")]
 extern "system" {
@@ -98,6 +103,13 @@ extern "system" {
     fn TranslateMessage(lp_msg: *const Msg) -> i32;
     fn DispatchMessageW(lp_msg: *const Msg) -> isize;
     fn PostThreadMessageW(id_thread: u32, msg: u32, w_param: usize, l_param: isize) -> i32;
+    fn SetTimer(
+        hwnd: *mut c_void,
+        n_id_event: usize,
+        u_elapse: u32,
+        lp_timer_func: *const c_void,
+    ) -> usize;
+    fn KillTimer(hwnd: *mut c_void, u_id_event: usize) -> i32;
     fn keybd_event(b_vk: u8, b_scan: u8, dw_flags: u32, dw_extra_info: usize);
 }
 
@@ -114,26 +126,63 @@ extern "system" {
     fn ImmGetDefaultIMEWnd(hwnd: *mut c_void) -> *mut c_void;
 }
 
-static ARMED: AtomicI32 = AtomicI32::new(0);
+/// (arm count, monotonic-millis deadline; 0 = no deadline). One mutex so
+/// expiry reset and a concurrent arm() cannot tear each other.
+static ARM_STATE: Mutex<(i32, u64)> = Mutex::new((0, 0));
 static THREAD_ID: AtomicU32 = AtomicU32::new(0);
-static WORKER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+/// (generation, handle). The generation lets an exiting hook thread clear
+/// only its own slot, never a successor's.
+static WORKER: Mutex<Option<(u64, JoinHandle<()>)>> = Mutex::new(None);
+static WORKER_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Monotonic millis since first use: immune to wall-clock adjustments
+/// and sleep/wake jumps that SystemTime would suffer.
+fn now_ms() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// Whether the hook is currently armed, enforcing the TTL: an expired arm
+/// resets the count so a forgotten arm cannot keep the hook alive.
+fn armed_now() -> bool {
+    let Ok(mut state) = ARM_STATE.lock() else {
+        return false;
+    };
+    if state.0 <= 0 {
+        return false;
+    }
+    if armed_expired(now_ms(), state.1) {
+        *state = (0, 0);
+        return false;
+    }
+    true
+}
 
 struct HookState {
-    pending_units: i32,
+    text: ReplyTextState,
     hook: *mut c_void,
     foreground_hook: *mut c_void,
     seen_hwnd: *mut c_void,
+    seen_pid: u32,
     seen_notification: bool,
+    /// pid -> is ShellExperienceHost, so the keyboard callback does not
+    /// OpenProcess on every key. Bounded; cleared when full (pids are
+    /// re-checked against the window's current pid + class each time, so
+    /// HWND/pid reuse cannot silently inherit a stale verdict for a
+    /// different window).
+    pid_cache: Vec<(u32, bool, Instant)>,
 }
 
 impl Default for HookState {
     fn default() -> Self {
         Self {
-            pending_units: 0,
+            text: ReplyTextState::default(),
             hook: ptr::null_mut(),
             foreground_hook: ptr::null_mut(),
             seen_hwnd: ptr::null_mut(),
+            seen_pid: 0,
             seen_notification: false,
+            pid_cache: Vec::new(),
         }
     }
 }
@@ -143,16 +192,21 @@ thread_local! {
 }
 
 pub fn arm() {
-    ARMED.fetch_add(1, Ordering::AcqRel);
+    if let Ok(mut state) = ARM_STATE.lock() {
+        state.1 = arm_deadline_ms(now_ms());
+        state.0 = state.0.saturating_add(1);
+    }
+    // Self-heal entry point: if the hook thread died, restart it here
+    // instead of nudging a dead thread forever.
+    start();
     nudge();
 }
 
 pub fn disarm() {
-    let mut prev = ARMED.load(Ordering::Acquire);
-    while prev > 0 {
-        match ARMED.compare_exchange_weak(prev, prev - 1, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => break,
-            Err(actual) => prev = actual,
+    if let Ok(mut state) = ARM_STATE.lock() {
+        state.0 = state.0.saturating_sub(1).max(0);
+        if state.0 == 0 {
+            state.1 = 0;
         }
     }
     nudge();
@@ -168,18 +222,30 @@ fn nudge() {
 }
 
 pub fn start() {
-    let Ok(mut slot) = WORKER.lock() else {
-        return;
-    };
-    if slot.is_some() {
-        return;
-    }
     let ready = Arc::new((Mutex::new(false), Condvar::new()));
-    let ready_tx = Arc::clone(&ready);
-    let handle = std::thread::spawn(move || {
-        hook_loop(ready_tx);
-    });
-    *slot = Some(handle);
+    {
+        let Ok(mut slot) = WORKER.lock() else {
+            return;
+        };
+        if let Some((_, handle)) = slot.as_ref() {
+            if !handle.is_finished() {
+                return;
+            }
+            // Previous hook thread died on its own; reap it so the hook
+            // can restart instead of being wedged for the process lifetime.
+            if let Some((_, finished)) = slot.take() {
+                let _ = finished.join();
+            }
+        }
+        let generation = WORKER_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+        let ready_tx = Arc::clone(&ready);
+        let handle = std::thread::spawn(move || {
+            hook_loop(generation, ready_tx);
+        });
+        *slot = Some((generation, handle));
+    }
+    // Wait for readiness without holding WORKER, so stop()/the exiting
+    // thread can take the slot meanwhile.
     let deadline = Instant::now() + Duration::from_secs(5);
     if let Ok(mut guard) = ready.0.lock() {
         while !*guard {
@@ -206,9 +272,23 @@ pub fn stop() {
             PostThreadMessageW(tid, WM_QUIT, 0, 0);
         }
     }
-    if let Ok(mut slot) = WORKER.lock() {
-        if let Some(handle) = slot.take() {
+    // Take the handle, then join without holding the lock: the exiting
+    // thread clears its own slot and would deadlock against a held lock.
+    let handle = WORKER.lock().ok().and_then(|mut slot| slot.take());
+    if let Some((generation, handle)) = handle {
+        // Bounded join: a wedged hook thread must not hang shutdown. If it
+        // outlives the grace period, put it back so a later start() can
+        // reap/restart once it finally exits.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !handle.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if handle.is_finished() {
             let _ = handle.join();
+        } else if let Ok(mut slot) = WORKER.lock() {
+            if slot.is_none() {
+                *slot = Some((generation, handle));
+            }
         }
     }
 }
@@ -228,11 +308,23 @@ fn is_notification_window(st: &mut HookState, hwnd: *mut c_void) -> bool {
     if hwnd.is_null() {
         return false;
     }
-    if hwnd == st.seen_hwnd {
+    // Fast path for the keyboard callback: same foreground window as last
+    // time. Foreground changes arrive via the WinEvent hook, which
+    // re-evaluates with the full check below.
+    if hwnd == st.seen_hwnd && st.seen_pid != 0 {
         return st.seen_notification;
     }
+
+    let mut pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &mut pid);
+    }
     st.seen_hwnd = hwnd;
+    st.seen_pid = pid;
     st.seen_notification = false;
+    if pid == 0 {
+        return false;
+    }
 
     let mut cls_buf = [0u16; 64];
     let len = unsafe { GetClassNameW(hwnd, cls_buf.as_mut_ptr(), cls_buf.len() as i32) };
@@ -240,27 +332,34 @@ fn is_notification_window(st: &mut HookState, hwnd: *mut c_void) -> bool {
         return false;
     }
 
-    let mut pid: u32 = 0;
-    unsafe {
-        GetWindowThreadProcessId(hwnd, &mut pid);
-    }
-    if pid == 0 {
-        return false;
+    // Cache entries expire: a reused pid must not inherit the old verdict.
+    st.pid_cache
+        .retain(|(_, _, at)| at.elapsed() < Duration::from_secs(60));
+    if let Some(&(_, cached, _)) = st.pid_cache.iter().find(|(p, _, _)| *p == pid) {
+        st.seen_notification = cached;
+        return cached;
     }
 
+    // Slow path (once per pid): resolve the owning process image.
     let proc_handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if proc_handle.is_null() {
         return false;
     }
     let mut name_buf = [0u16; 512];
     let mut size = name_buf.len() as u32;
-    let ok = unsafe { QueryFullProcessImageNameW(proc_handle, 0, name_buf.as_mut_ptr(), &mut size) };
+    let ok =
+        unsafe { QueryFullProcessImageNameW(proc_handle, 0, name_buf.as_mut_ptr(), &mut size) };
     unsafe {
         CloseHandle(proc_handle);
     }
     if ok != 0 && size > 0 {
         let exe_path = from_wide_buf(&name_buf[..size as usize]);
         st.seen_notification = is_shell_experience_host_exe(&exe_path);
+        if st.pid_cache.len() >= 32 {
+            st.pid_cache.clear();
+        }
+        st.pid_cache
+            .push((pid, st.seen_notification, Instant::now()));
     }
     st.seen_notification
 }
@@ -295,12 +394,27 @@ fn tap_ctrl_enter() {
 }
 
 fn install_if_needed() {
+    install_if_needed_inner(false);
+}
+
+/// `force_recheck` bypasses the seen-window fast path (foreground changed,
+/// periodic timer, arm/disarm), so an HWND reused by another process is
+/// re-identified instead of inheriting the old verdict.
+fn install_if_needed_inner(force_recheck: bool) {
     HOOK_STATE.with(|cell| {
-        let mut st = cell.borrow_mut();
+        // try_borrow: a re-entrant callback (external Win32 call below
+        // pumping messages) must skip, never panic across the FFI boundary.
+        let Ok(mut st) = cell.try_borrow_mut() else {
+            return;
+        };
+        if force_recheck {
+            st.seen_hwnd = ptr::null_mut();
+            st.seen_pid = 0;
+        }
         let fg = unsafe { GetForegroundWindow() };
-        let want = ARMED.load(Ordering::Acquire) > 0 && is_notification_window(&mut st, fg);
+        let want = armed_now() && is_notification_window(&mut st, fg);
         if !want {
-            st.pending_units = 0;
+            st.text.reset();
         }
         if want {
             if st.hook.is_null() {
@@ -323,9 +437,11 @@ fn swallow_enter(w_param: usize, l_param: isize) -> bool {
     let injected = (key.flags & LLKHF_INJECTED) != 0;
 
     HOOK_STATE.with(|cell| {
-        let mut st = cell.borrow_mut();
-        if ARMED.load(Ordering::Acquire) <= 0 {
-            st.pending_units = 0;
+        let Ok(mut st) = cell.try_borrow_mut() else {
+            return false;
+        };
+        if !armed_now() {
+            st.text.reset();
             return false;
         }
         let fg = unsafe { GetForegroundWindow() };
@@ -334,26 +450,26 @@ fn swallow_enter(w_param: usize, l_param: isize) -> bool {
         let alt = down(VK_MENU);
         let shift = down(VK_SHIFT);
         if !notification {
-            st.pending_units = 0;
-            return false;
-        }
-        if injected {
-            if key.vk_code != VK_RETURN {
-                st.pending_units = note_input(st.pending_units, key.vk_code, ctrl);
-            }
+            st.text.reset();
             return false;
         }
         if key.vk_code != VK_RETURN {
-            st.pending_units = note_input(st.pending_units, key.vk_code, ctrl);
+            // Injected keys count too (e.g. IME-committed text), matching
+            // the previous behaviour.
+            let _ = injected;
+            st.text.note_input(key.vk_code, ctrl, shift);
             return false;
         }
-        if !should_send(shift, ctrl, alt, st.pending_units > 0) {
+        if injected {
+            return false;
+        }
+        if !should_send(shift, ctrl, alt, st.text.has_text()) {
             return false;
         }
         if pass_enter_to_ime(composing(fg)) {
             return false;
         }
-        st.pending_units = 0;
+        st.text.reset();
         true
     })
 }
@@ -368,23 +484,27 @@ unsafe extern "system" fn on_foreground(
     _time: u32,
 ) {
     if id_object == 0 {
-        install_if_needed();
+        let _ = std::panic::catch_unwind(|| install_if_needed_inner(true));
     }
 }
 
 unsafe extern "system" fn on_key(code: i32, w_param: usize, l_param: isize) -> isize {
-    if code >= 0 && swallow_enter(w_param, l_param) {
+    // Never let a panic unwind across the hook boundary.
+    let swallow =
+        code >= 0 && std::panic::catch_unwind(|| swallow_enter(w_param, l_param)).unwrap_or(false);
+    if swallow {
         let tid = THREAD_ID.load(Ordering::Acquire);
         if tid != 0 {
             PostThreadMessageW(tid, SEND_MESSAGE_ID, 0, 0);
         }
         return 1;
     }
-    let hook = HOOK_STATE.with(|cell| cell.borrow().hook);
-    CallNextHookEx(hook, code, w_param, l_param)
+    // hhk is ignored by Windows; passing null avoids reading HOOK_STATE
+    // (possibly borrowed by a re-entrant caller) outside catch_unwind.
+    CallNextHookEx(ptr::null_mut(), code, w_param, l_param)
 }
 
-fn hook_loop(ready: Arc<(Mutex<bool>, Condvar)>) {
+fn hook_loop(generation: u64, ready: Arc<(Mutex<bool>, Condvar)>) {
     unsafe {
         let mut msg = Msg {
             hwnd: ptr::null_mut(),
@@ -412,10 +532,20 @@ fn hook_loop(ready: Arc<(Mutex<bool>, Condvar)>) {
         });
         install_if_needed();
         signal_ready(&ready);
+        // With a NULL hwnd the system assigns the timer id; save the
+        // returned value for WM_TIMER matching and KillTimer.
+        let timer_id = SetTimer(
+            ptr::null_mut(),
+            REEVALUATE_TIMER_ID,
+            REEVALUATE_INTERVAL_MS,
+            ptr::null(),
+        );
 
         while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
-            if msg.message == REEVALUATE_ID {
-                install_if_needed();
+            if msg.message == REEVALUATE_ID || (msg.message == WM_TIMER && msg.w_param == timer_id)
+            {
+                // Also enforces the arm TTL when nothing else changes.
+                let _ = std::panic::catch_unwind(|| install_if_needed_inner(true));
             } else if msg.message == SEND_MESSAGE_ID {
                 tap_ctrl_enter();
             } else {
@@ -424,6 +554,9 @@ fn hook_loop(ready: Arc<(Mutex<bool>, Condvar)>) {
             }
         }
 
+        if timer_id != 0 {
+            KillTimer(ptr::null_mut(), timer_id);
+        }
         HOOK_STATE.with(|cell| {
             let mut st = cell.borrow_mut();
             if !st.hook.is_null() {
@@ -435,6 +568,16 @@ fn hook_loop(ready: Arc<(Mutex<bool>, Condvar)>) {
                 st.foreground_hook = ptr::null_mut();
             }
         });
-        THREAD_ID.store(0, Ordering::Release);
+        // Clear our own registrations so a later start() can restart the
+        // hook, without clobbering a successor thread's slot/id.
+        if THREAD_ID.load(Ordering::Acquire) == tid {
+            THREAD_ID.store(0, Ordering::Release);
+        }
+        if let Ok(mut slot) = WORKER.lock() {
+            if matches!(slot.as_ref(), Some((gen, _)) if *gen == generation) {
+                // Dropping our own JoinHandle detaches; do not join self.
+                let _ = slot.take();
+            }
+        }
     }
 }

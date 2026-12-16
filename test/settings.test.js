@@ -88,7 +88,7 @@ test('settings select taskbar only, popup only, both, or neither without remount
       }),
     })
   } }
-  const id = await ctx.loader.create({ name: 'cordis:modules', config: { taskbar: { enabled: false }, popup: { enabled: false } } })
+  const id = await ctx.loader.create({ name: 'cordis:modules', config: { taskbar: { enabled: false }, popup: { enabled: false, durationSeconds: 1 } } })
   const entry = ctx.loader.resolve(id), fiber = entry.fiber
   await fiber.await()
   const complete = (id, header = {}) => {
@@ -98,7 +98,7 @@ test('settings select taskbar only, popup only, both, or neither without remount
     fiber.ctx.emit('agent/status', { agent, status: 'idle' })
   }
   const select = async (taskbar, popup) => {
-    await entry.update({ config: { taskbar: { enabled: taskbar }, popup: { enabled: popup } } })
+    await entry.update({ config: { taskbar: { enabled: taskbar }, popup: { enabled: popup, durationSeconds: 1 } } })
   }
   complete('neither'); await flush()
   await select(true, false)
@@ -108,6 +108,11 @@ test('settings select taskbar only, popup only, both, or neither without remount
   await select(false, false)
   await select(true, true)
   complete('both'); await flush()
+  // Toggling the popup off and on does not reset the minimum send interval,
+  // so the second popup waits out the remaining second.
+  assert.deepEqual(calls, ['taskbar:taskbar', 'popup:popup', 'taskbar:both'])
+  await new Promise(resolve => setTimeout(resolve, 1100))
+  await flush()
   assert.deepEqual(calls, ['taskbar:taskbar', 'popup:popup', 'taskbar:both', 'popup:both'])
   assert.ok(stops.length > 0)
   assert.equal(mounts, 1)
