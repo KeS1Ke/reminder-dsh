@@ -138,7 +138,7 @@ static CLASS_FACTORY_VTBL: IClassFactoryVtbl = IClassFactoryVtbl {
     lock_server: factory_lock_server,
 };
 
-unsafe extern "system" fn factory_query_interface(
+unsafe fn factory_query_interface_inner(
     this: *mut c_void,
     riid: *const RawGuid,
     ppv: *mut *mut c_void,
@@ -159,22 +159,36 @@ unsafe extern "system" fn factory_query_interface(
     E_NOINTERFACE
 }
 
-unsafe extern "system" fn factory_add_ref(this: *mut c_void) -> u32 {
+unsafe fn factory_add_ref_inner(this: *mut c_void) -> u32 {
     let obj = &*(this as *const ComClassFactory);
-    obj.ref_count.fetch_add(1, Ordering::Relaxed) + 1
+    obj.ref_count
+        .fetch_add(1, Ordering::Relaxed)
+        .wrapping_add(1)
 }
 
-unsafe extern "system" fn factory_release(this: *mut c_void) -> u32 {
+unsafe fn factory_release_inner(this: *mut c_void) -> u32 {
     let obj = &*(this as *const ComClassFactory);
-    let prev = obj.ref_count.fetch_sub(1, Ordering::Release);
+    // Saturating: a spurious extra Release must not wrap the count.
+    let mut prev = obj.ref_count.load(Ordering::Relaxed);
+    loop {
+        match obj.ref_count.compare_exchange_weak(
+            prev,
+            prev.saturating_sub(1),
+            Ordering::Release,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => break,
+            Err(actual) => prev = actual,
+        }
+    }
     if prev == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this as *mut ComClassFactory));
     }
-    prev - 1
+    prev.saturating_sub(1)
 }
 
-unsafe extern "system" fn factory_create_instance(
+unsafe fn factory_create_instance_inner(
     _this: *mut c_void,
     outer: *mut c_void,
     riid: *const RawGuid,
@@ -196,7 +210,7 @@ unsafe extern "system" fn factory_create_instance(
     hr
 }
 
-unsafe extern "system" fn factory_lock_server(_this: *mut c_void, _locked: i32) -> i32 {
+unsafe fn factory_lock_server_inner(_this: *mut c_void, _locked: i32) -> i32 {
     S_OK
 }
 
@@ -228,7 +242,7 @@ static ACTIVATOR_VTBL: INotificationActivationCallbackVtbl = INotificationActiva
     activate: activator_activate,
 };
 
-unsafe extern "system" fn activator_query_interface(
+unsafe fn activator_query_interface_inner(
     this: *mut c_void,
     riid: *const RawGuid,
     ppv: *mut *mut c_void,
@@ -249,19 +263,92 @@ unsafe extern "system" fn activator_query_interface(
     E_NOINTERFACE
 }
 
-unsafe extern "system" fn activator_add_ref(this: *mut c_void) -> u32 {
+unsafe fn activator_add_ref_inner(this: *mut c_void) -> u32 {
     let obj = &*(this as *const ComToastActivator);
-    obj.ref_count.fetch_add(1, Ordering::Relaxed) + 1
+    obj.ref_count
+        .fetch_add(1, Ordering::Relaxed)
+        .wrapping_add(1)
 }
 
-unsafe extern "system" fn activator_release(this: *mut c_void) -> u32 {
+unsafe fn activator_release_inner(this: *mut c_void) -> u32 {
     let obj = &*(this as *const ComToastActivator);
-    let prev = obj.ref_count.fetch_sub(1, Ordering::Release);
+    // Saturating: a spurious extra Release must not wrap the count.
+    let mut prev = obj.ref_count.load(Ordering::Relaxed);
+    loop {
+        match obj.ref_count.compare_exchange_weak(
+            prev,
+            prev.saturating_sub(1),
+            Ordering::Release,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => break,
+            Err(actual) => prev = actual,
+        }
+    }
     if prev == 1 {
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(this as *mut ComToastActivator));
     }
-    prev - 1
+    prev.saturating_sub(1)
+}
+
+// COM callbacks must never unwind across the FFI boundary.
+unsafe extern "system" fn factory_query_interface(
+    this: *mut c_void,
+    riid: *const RawGuid,
+    ppv: *mut *mut c_void,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        factory_query_interface_inner(this, riid, ppv)
+    }))
+    .unwrap_or(E_NOINTERFACE)
+}
+unsafe extern "system" fn factory_add_ref(this: *mut c_void) -> u32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| factory_add_ref_inner(this)))
+        .unwrap_or(1)
+}
+unsafe extern "system" fn factory_release(this: *mut c_void) -> u32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| factory_release_inner(this)))
+        .unwrap_or(0)
+}
+unsafe extern "system" fn factory_create_instance(
+    this: *mut c_void,
+    outer: *mut c_void,
+    riid: *const RawGuid,
+    ppv: *mut *mut c_void,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        factory_create_instance_inner(this, outer, riid, ppv)
+    }))
+    .unwrap_or(E_NOINTERFACE)
+}
+unsafe extern "system" fn factory_lock_server(this: *mut c_void, locked: i32) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        factory_lock_server_inner(this, locked)
+    }))
+    .unwrap_or(S_OK)
+}
+unsafe extern "system" fn activator_query_interface(
+    this: *mut c_void,
+    riid: *const RawGuid,
+    ppv: *mut *mut c_void,
+) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        activator_query_interface_inner(this, riid, ppv)
+    }))
+    .unwrap_or(E_NOINTERFACE)
+}
+unsafe extern "system" fn activator_add_ref(this: *mut c_void) -> u32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        activator_add_ref_inner(this)
+    }))
+    .unwrap_or(1)
+}
+unsafe extern "system" fn activator_release(this: *mut c_void) -> u32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        activator_release_inner(this)
+    }))
+    .unwrap_or(0)
 }
 
 unsafe extern "system" fn activator_activate(

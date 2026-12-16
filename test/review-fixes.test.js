@@ -15,6 +15,7 @@ import { attachApprovalNotifications } from '../src/modules/popup/approval.js'
 import { excerpt, lowestReasoningEffort, summarizeCompletion, truncateText } from '../src/modules/popup/summary.js'
 import { customSoundPath, saveCustomSound, soundDurationSeconds } from '../src/modules/popup/sound.js'
 import { readLimitedBody } from '../src/modules/popup/index.js'
+import { getPackageVersion } from '../src/native-helper.js'
 import { getInstanceId, helperEnv } from '../src/modules/native-process.js'
 import {
   downloadHelperBinary,
@@ -126,7 +127,7 @@ test('ack is sent on receipt, before the reply follow-up finishes', async () => 
   notifier.dispose()
 })
 
-test('an approval show failure retries once on the next identity; a rejected custom sound falls back', async () => {
+test('an approval show failure retries once on the next identity; sound fallback rides the payload', async () => {
   let shows = 0
   const fake = fakeHost({
     onShow(msg, reply) {
@@ -140,16 +141,14 @@ test('an approval show failure retries once on the next identity; a rejected cus
   assert.notEqual(fake.hosts[0].payloads[0].appId, fake.hosts[0].payloads[1].appId)
   notifier.dispose()
 
-  let soundShows = 0
-  const fake2 = fakeHost({
-    onShow(msg, reply) {
-      soundShows++
-      reply(soundShows === 1 ? { ok: false, error: 'sound playback failed' } : { ok: true })
-    },
-  })
+  // Sound playback failure is handled inside the helper: the fallback
+  // travels in the same payload and no second show is sent.
+  const fake2 = fakeHost()
   const notifier2 = createWindowsToast(config, fake2.launch)
   await notifier2.notify({ sound: 'C:\\custom.wav', fallbackSound: 'C:\\ding.wav' })
-  assert.deepEqual(fake2.hosts[0].payloads.map(p => p.sound), ['C:\\custom.wav', 'C:\\ding.wav'])
+  assert.equal(fake2.hosts[0].payloads.length, 1)
+  assert.equal(fake2.hosts[0].payloads[0].sound, 'C:\\custom.wav')
+  assert.equal(fake2.hosts[0].payloads[0].fallbackSound, 'C:\\ding.wav')
   notifier2.dispose()
 })
 
@@ -179,7 +178,7 @@ test('ready protocol negotiation warns on unknown versions but keeps working', a
   assert.match(warnings[0], /协议版本未知/)
   notifier.dispose()
 
-  const current = fakeHost({ ready: { type: 'ready', protocolVersion: 1, version: '0.2.6' } })
+  const current = fakeHost({ ready: { type: 'ready', protocolVersion: 1, version: getPackageVersion() } })
   const notifier2 = createWindowsToast(config, current.launch, undefined, { logger })
   await notifier2.notify()
   assert.equal(warnings.length, 1)
@@ -356,7 +355,7 @@ test('helper downloads enforce streaming size caps and write a sidecar', async t
   const dest = join(dir, 'dsh-reminder-helper.exe')
   await downloadHelperBinary({
     targetPath: dest,
-    version: '0.2.6',
+    version: getPackageVersion(),
     fetchImpl: async url => url.endsWith('.sha256')
       ? new Response(`${digest}  helper.exe\n`, { status: 200 })
       : new Response(sample, { status: 200 }),

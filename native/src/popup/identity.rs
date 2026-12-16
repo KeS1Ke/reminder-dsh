@@ -12,13 +12,14 @@ use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 
 use crate::instance::{
-    activator_clsid_str, activator_clsid_u128, current_instance, owned_app_ids, shortcut_suffix,
+    activator_clsid_str, activator_clsid_u128, current_instance, is_owned_app_id_name,
+    owned_app_ids, shortcut_suffix,
 };
 use crate::popup::xml::strip_extended_prefix;
 use crate::win32::{
-    from_wide_buf, get_programs_folder, reg_create_hkcu, reg_delete_tree_hkcu, reg_query_sz,
-    reg_read_sz, reg_set_sz, to_wide, GetLastError, MoveFileExW, SHChangeNotify, HKEY_CURRENT_USER,
-    MOVEFILE_REPLACE_EXISTING,
+    from_wide_buf, get_programs_folder, reg_create_hkcu, reg_delete_tree_hkcu,
+    reg_list_subkeys_hkcu, reg_query_sz, reg_read_sz, reg_set_sz, to_wide, GetLastError,
+    MoveFileExW, SHChangeNotify, HKEY_CURRENT_USER, MOVEFILE_REPLACE_EXISTING,
 };
 const PKEY_AUMID_FMTID: GUID = GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3);
 
@@ -26,8 +27,8 @@ const VT_LPWSTR: u16 = 31;
 const VT_CLSID: u16 = 72;
 const SHCNE_CREATE: i32 = 0x0000_0002;
 const SHCNE_UPDATEITEM: i32 = 0x0000_2000;
+const SHCNE_DELETE: i32 = 0x0000_0004;
 const SHCNF_PATHW: u32 = 0x0005;
-const SHCNF_FLUSH: u32 = 0x1000;
 
 #[repr(C)]
 struct RawPropertyKey {
@@ -188,7 +189,7 @@ fn write_and_swap_shortcut(
             } else {
                 SHCNE_CREATE
             },
-            SHCNF_PATHW | SHCNF_FLUSH,
+            SHCNF_PATHW,
             dest_w.as_ptr() as *const c_void,
             ptr::null(),
         );
@@ -236,7 +237,21 @@ pub fn register_toast_identity(
         let activator_ok = reg_read_sz(HKEY_CURRENT_USER, &reg_path, Some("CustomActivator"))
             .as_deref()
             == Some(clsid_str);
-        if icon_ok && activator_ok {
+        // A shortcut deleted behind our back must be recreated, not
+        // papered over by the cache.
+        let link_ok = match desktop {
+            Some(_) => get_programs_folder().is_some_and(|programs| {
+                PathBuf::from(programs)
+                    .join("DeepSeek Harness Notifications")
+                    .join(format!(
+                        "DeepSeek Harness{}.lnk",
+                        shortcut_suffix(app_id, instance)
+                    ))
+                    .is_file()
+            }),
+            None => true,
+        };
+        if icon_ok && activator_ok && link_ok {
             return Ok(());
         }
     }
@@ -298,29 +313,72 @@ pub fn register_toast_identity(
     Ok(())
 }
 
-/// Remove this instance's toast identity registration: the AppUserModelId
-/// registry trees and the Start Menu shortcuts created above. With
-/// `REMINDER_DSH_INSTANCE_ID` set only that instance's entries are removed;
-/// without it the legacy entries are removed. Best-effort per entry, but
-/// failures are collected and reported.
-pub fn cleanup_toast_identity() -> Result<(), String> {
+/// Remove toast identity registrations. Default: this instance's entries
+/// (legacy entries without an instance id; a custom
+/// `REMINDER_DSH_INSTANCE_ID` is normalized exactly like the JS host).
+/// With `all`, enumerate and remove every per-instance identity
+/// (`KeS1Ke.DSH[.2-.5][.I<16hex>]`) plus all notification shortcuts — the
+/// JS host always injects a derived instance id the user cannot know, so
+/// `--cleanup --all` is the documented uninstall path. Best-effort per
+/// entry; failures are collected and reported.
+pub fn cleanup_toast_identity(all: bool) -> Result<(), String> {
     let instance = current_instance();
     let mut errors = Vec::new();
-    for app_id in owned_app_ids(instance) {
-        let reg_path = format!("Software\\Classes\\AppUserModelId\\{app_id}");
+    let app_ids: Vec<String> = if all {
+        reg_list_subkeys_hkcu(r"Software\Classes\AppUserModelId")
+            .into_iter()
+            .filter(|name| is_owned_app_id_name(name))
+            .collect()
+    } else {
+        owned_app_ids(instance)
+    };
+    for app_id in &app_ids {
+        let reg_path = format!(r"Software\Classes\AppUserModelId\{app_id}");
         if let Err(err) = reg_delete_tree_hkcu(&reg_path) {
             errors.push(err);
         }
     }
     if let Some(programs) = get_programs_folder() {
         let directory = PathBuf::from(programs).join("DeepSeek Harness Notifications");
-        for app_id in owned_app_ids(instance) {
-            let link = directory.join(format!(
-                "DeepSeek Harness{}.lnk",
-                shortcut_suffix(&app_id, instance)
-            ));
+        let links: Vec<PathBuf> = if all {
+            fs::read_dir(&directory)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|entry| entry.path())
+                        .filter(|path| {
+                            path.extension().is_some_and(|ext| ext == "lnk")
+                                && path.file_name().is_some_and(|name| {
+                                    name.to_string_lossy().starts_with("DeepSeek Harness")
+                                })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            owned_app_ids(instance)
+                .iter()
+                .map(|app_id| {
+                    directory.join(format!(
+                        "DeepSeek Harness{}.lnk",
+                        shortcut_suffix(app_id, instance)
+                    ))
+                })
+                .collect()
+        };
+        for link in links {
             match fs::remove_file(&link) {
-                Ok(()) => {}
+                Ok(()) => {
+                    let link_w = to_wide(&link.to_string_lossy());
+                    unsafe {
+                        SHChangeNotify(
+                            SHCNE_DELETE,
+                            SHCNF_PATHW,
+                            link_w.as_ptr() as *const c_void,
+                            ptr::null(),
+                        );
+                    }
+                }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => errors.push(format!("Failed to remove {}: {err}", link.display())),
             }

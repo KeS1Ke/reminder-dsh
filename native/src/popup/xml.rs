@@ -92,8 +92,9 @@ fn push_uri_segment_escaped(out: &mut String, s: &str) {
 /// `\\?\UNC\server\share\f` -> `\\server\share\f`,
 /// `\\?\C:\f` -> `C:\f`. Other paths are returned unchanged.
 pub fn strip_extended_prefix(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{rest}");
+    // The UNC marker's case varies (\\?\unc\ from some canonicalizers).
+    if path.len() >= 8 && path[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+        return format!(r"\\{}", &path[8..]);
     }
     if let Some(rest) = path.strip_prefix(r"\\?\") {
         return rest.to_string();
@@ -104,8 +105,8 @@ pub fn strip_extended_prefix(path: &str) -> String {
 pub fn path_to_file_uri(path: &str) -> String {
     // canonicalize() yields extended-length paths; the UNC form must become
     // file://server/share/... (authority = server), not file://%3F/UNC/...
-    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
-        let normalized = rest.replace('\\', "/");
+    if path.len() >= 8 && path[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+        let normalized = path[8..].replace('\\', "/");
         let mut out = String::from("file://");
         push_uri_segment_escaped(&mut out, &normalized);
         return out;

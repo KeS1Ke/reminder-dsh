@@ -1,14 +1,11 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm/message'
-import { sanitizeText, truncateText } from './modules/popup/summary.js'
+import { truncateMiddle, truncateText } from './modules/popup/summary.js'
 
 const maxCompletedTextChars = 24_000
 
 /** Bound retained final-answer text, keeping the head and closing caveats. */
 function boundCompletedText(text) {
-  const clean = sanitizeText(text)
-  if (clean.length <= maxCompletedTextChars) return clean
-  const half = maxCompletedTextChars / 2
-  return truncateText(clean, half) + '\n[中间内容已截断]\n' + sanitizeText(clean.slice(-half))
+  return truncateMiddle(text, maxCompletedTextChars / 2)
 }
 
 /**
@@ -27,7 +24,10 @@ export function sessionTitleOf(ctx, session) {
 export function attachReminder(ctx, notify, reportError) {
   const activities = new WeakMap()
   const closedAgents = new WeakSet()
-  const notifications = new Map()
+  // Session-lifetime controllers: notify() may resolve as soon as work is
+  // submitted (taskbar badge), but the signal must stay abortable until
+  // agent/disposed or plugin unload, so it is NOT tied to notify() settling.
+  const sessions = new Map()
   let disposed = false
   const isMain = session => session.header.origin !== 'subagent'
     && !(session.header.delegationDepth > 0)
@@ -43,10 +43,11 @@ export function attachReminder(ctx, notify, reportError) {
     const activity = activities.get(session)
     activities.delete(session)
     if (!activity?.completed) return
-    const controller = new AbortController()
-    const pending = notifications.get(agent) ?? new Set()
-    pending.add(controller)
-    notifications.set(agent, pending)
+    let controller = sessions.get(agent)
+    if (!controller || controller.signal.aborted) {
+      controller = new AbortController()
+      sessions.set(agent, controller)
+    }
     // Consume before launching the subprocess so repeated idle events cannot duplicate it.
     try {
       Promise.resolve(notify({
@@ -62,13 +63,8 @@ export function attachReminder(ctx, notify, reportError) {
         },
       })).catch(error => {
         if (!disposed && !controller.signal.aborted) reportError(error)
-      }).finally(() => {
-        pending.delete(controller)
-        if (!pending.size) notifications.delete(agent)
       })
     } catch (error) {
-      pending.delete(controller)
-      if (!pending.size) notifications.delete(agent)
       reportError(error)
     }
   })
@@ -93,12 +89,12 @@ export function attachReminder(ctx, notify, reportError) {
   ctx.on('agent/disposed', ({ agent }) => {
     activities.delete(agent.session)
     closedAgents.add(agent)
-    for (const controller of notifications.get(agent) ?? []) controller.abort()
-    notifications.delete(agent)
+    sessions.get(agent)?.abort()
+    sessions.delete(agent)
   })
   ctx.effect(() => () => {
     disposed = true
-    for (const pending of notifications.values()) for (const controller of pending) controller.abort()
-    notifications.clear()
+    for (const controller of sessions.values()) controller.abort()
+    sessions.clear()
   })
 }

@@ -43,9 +43,32 @@ if (typeof optionalSpec !== 'string') {
   console.warn(`warning: ${helperPkg.name} is not declared under optionalDependencies yet; publish the helper subpackage first, then declare it and regenerate the lockfile before releasing the main package`)
 }
 if (typeof optionalSpec === 'string') {
+  // Exact pin only: a range (^/~/>=) could install a helper built for a
+  // different protocol version than the main package expects.
   check(
-    optionalSpec.replace(/^[\^~=v]/, '') === mainPkg.version,
-    `optionalDependencies["${helperPkg.name}"] is "${optionalSpec}", expected the main version ${mainPkg.version}`,
+    optionalSpec === mainPkg.version,
+    `optionalDependencies["${helperPkg.name}"] is "${optionalSpec}", expected the exact main version ${mainPkg.version}`,
+  )
+}
+
+// Cargo crate + lockfile must agree with the npm version: the download URL
+// and the helper's --version both key off it.
+const cargoToml = readFileSync(join(repoRoot, 'native', 'Cargo.toml'), 'utf8')
+const cargoVersion = /^version\s*=\s*"([^"]+)"/m.exec(cargoToml)?.[1]
+check(
+  cargoVersion === mainPkg.version,
+  `version drift: main package is ${mainPkg.version}, native/Cargo.toml is ${cargoVersion}`,
+)
+const lock = readJson(join(repoRoot, 'package-lock.json'))
+check(
+  lock.version === mainPkg.version && lock.packages?.['']?.version === mainPkg.version,
+  `package-lock.json is out of sync with package.json version ${mainPkg.version} (lock ${lock.version}, root entry ${lock.packages?.['']?.version})`,
+)
+if (typeof optionalSpec === 'string') {
+  const locked = lock.packages?.[`node_modules/${helperPkg.name}`]?.version
+  check(
+    locked === mainPkg.version,
+    `package-lock.json has no ${helperPkg.name}@${mainPkg.version} entry (found ${locked}); regenerate the lockfile`,
   )
 }
 
@@ -95,9 +118,12 @@ if (mainPack) {
   ]) {
     check(files.has(required), `main tarball is missing ${required}`)
   }
-  // The main tarball deliberately does not need to bundle the helper binary:
-  // it arrives via the optional subpackage or the verified postinstall
-  // download, so a missing bin/ here must not fail CI.
+  // The main tarball must NOT bundle the helper binary: it arrives via
+  // the optional subpackage or the verified postinstall download. A stray
+  // bin/*.exe here means a local build leaked into the release.
+  for (const file of files) {
+    check(!file.startsWith('bin/'), `main tarball must not contain ${file}`)
+  }
 }
 
 const helperPack = option('--helper')

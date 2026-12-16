@@ -72,15 +72,27 @@ export function getInstanceId(env = process.env) {
 // of the child process environment.
 const helperEnvKeys = [
   'SystemRoot', 'SystemDrive', 'windir', 'LOCALAPPDATA', 'APPDATA',
-  'TEMP', 'TMP', 'PATH', 'Path', 'PATHEXT', 'USERPROFILE', 'HOME',
-  'HOMEDRIVE', 'HOMEPATH', 'ProgramData', 'ProgramFiles', 'CommonProgramFiles',
-  'COMSPEC', 'OS', 'PROCESSOR_ARCHITECTURE',
+  'TEMP', 'TMP', 'PATH', 'PATHEXT', 'USERPROFILE', 'HOME',
+  'HOMEDRIVE', 'HOMEPATH', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)',
+  'CommonProgramFiles', 'CommonProgramFiles(x86)', 'COMSPEC', 'OS',
+  'PROCESSOR_ARCHITECTURE', 'USERNAME', 'COMPUTERNAME', 'USERDOMAIN',
+  'NUMBER_OF_PROCESSORS', 'PROCESSOR_IDENTIFIER',
 ]
 
 export function helperEnv(env = process.env) {
   const result = {}
+  // Windows env names are case-insensitive and Node may surface both
+  // PATH and Path; emit each whitelisted name once (first spelling wins).
+  const seen = new Set()
+  const byLower = new Map()
+  for (const key of Object.keys(env ?? {})) {
+    if (!byLower.has(key.toLowerCase())) byLower.set(key.toLowerCase(), key)
+  }
   for (const key of helperEnvKeys) {
-    if (typeof env?.[key] === 'string' && env[key] !== '') result[key] = env[key]
+    const actual = byLower.get(key.toLowerCase())
+    if (!actual || seen.has(key.toLowerCase())) continue
+    seen.add(key.toLowerCase())
+    if (typeof env[actual] === 'string' && env[actual] !== '') result[key] = env[actual]
   }
   result.REMINDER_DSH_INSTANCE_ID = getInstanceId(env)
   return result

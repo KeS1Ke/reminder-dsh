@@ -103,16 +103,16 @@ To remove this plugin, run `dsh plugin --profile desktop remove @kesike/reminder
 
 Uninstalling does **not** automatically remove the per-user items the plugin registered with Windows. If no other profile or instance still uses the plugin, you can delete them manually:
 
-- **Registry:** the keys `HKCU\Software\Classes\AppUserModelId\KeS1Ke.DSH` and `KeS1Ke.DSH.2` through `KeS1Ke.DSH.5` (display name, icon, activator, and shortcut target values).
-- **Start menu shortcuts:** the folder `%APPDATA%\Microsoft\Windows\Start Menu\Programs\DeepSeek Harness Notifications\`, containing up to five shortcuts (`DeepSeek Harness.lnk` and `DeepSeek Harness 2.lnk` through `DeepSeek Harness 5.lnk`, one per notification identity). These are only created when DSH Desktop is detected.
+- **Registry:** the keys `HKCU\Software\Classes\AppUserModelId\KeS1Ke.DSH[.2-.5]`, plus per-instance variants with an `.I<16hex>` suffix (e.g. `KeS1Ke.DSH.2.I0123456789abcdef`) — the JS host always derives a per-instance identity, so the suffixed keys are the ones actually created at runtime (display name, icon, activator, and shortcut target values).
+- **Start menu shortcuts:** the folder `%APPDATA%\Microsoft\Windows\Start Menu\Programs\DeepSeek Harness Notifications\`, containing up to five shortcuts per instance (`DeepSeek Harness (<8hex>).lnk`, `DeepSeek Harness 2 (<8hex>).lnk`, …). These are only created when DSH Desktop is detected.
+
+The helper can remove the registry keys and shortcuts itself — `--cleanup --all` enumerates every per-instance identity (recommended, since the derived instance id is not knowable by hand); plain `--cleanup` removes only the legacy keys, or the instance named by `REMINDER_DSH_INSTANCE_ID` (normalized exactly like the JS host):
 - **Helper cache:** `%LOCALAPPDATA%\kesike-reminder-dsh\`, which holds downloaded helper binaries under `bin\<version>\`.
 - **Custom sound:** `%LOCALAPPDATA%\KeS1Ke\reminder-dsh\`, which holds an uploaded `notification-sound.wav` or `notification-sound.mp3`.
 
 ```powershell
-foreach ($id in 'KeS1Ke.DSH', 'KeS1Ke.DSH.2', 'KeS1Ke.DSH.3', 'KeS1Ke.DSH.4', 'KeS1Ke.DSH.5') {
-  reg.exe delete "HKCU\Software\Classes\AppUserModelId\$id" /f 2>$null
-}
-Remove-Item -Recurse -Force "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\DeepSeek Harness Notifications" -ErrorAction SilentlyContinue
+# Point this at any copy of the helper (package bin/, cache, or your own build):
+& "$env:LOCALAPPDATA\kesike-reminder-dsh\bin\<version>\dsh-reminder-helper.exe" --cleanup --all
 Remove-Item -Recurse -Force "$env:LOCALAPPDATA\kesike-reminder-dsh", "$env:LOCALAPPDATA\KeS1Ke\reminder-dsh" -ErrorAction SilentlyContinue
 ```
 
@@ -133,6 +133,6 @@ Use `npm run test:popup` for a sample Windows toast and `npm run test:taskbar --
 
 The settings UI browser test bundles React and `react-dom/client` in memory with esbuild (a devDependency used only by that test, not at runtime) because React 19 no longer ships UMD builds.
 
-CI runs the Node test suite on Ubuntu and Windows across Node 24 and 26, builds and tests the Rust helper on a Windows runner, and checks the contents of both npm tarballs (including that the helper subpackage tarball actually contains `bin/dsh-reminder-helper.exe`, failing explicitly if it does not). For a release, keep the main package, the helper subpackage, and the native crate at the same version; publish both npm packages at that version and attach `dsh-reminder-helper-win32-x64.exe` plus its `.sha256` checksum file to the matching `v<version>` GitHub Release, since the `postinstall` fallback downloads exactly those assets. `publishConfig` targets `https://registry.npmjs.org/`.
+CI currently runs the Node test suite on Ubuntu and Windows with Node 24, builds and tests the Rust helper on a Windows runner, and dry-run packs both npm tarballs. A stricter release check (`.github/scripts/check-release-packages.mjs`: exact version alignment across the main package, helper subpackage, Cargo crate and lockfile, no `bin/` in the main tarball, helper tarball limited to the binary plus docs/license) plus a Node 26 matrix entry are prepared but not yet wired into the workflow. For a release, keep the main package, the helper subpackage, and the native crate at the same version; publish both npm packages at that version and attach `dsh-reminder-helper-win32-x64.exe` plus its `.sha256` checksum file to the matching `v<version>` GitHub Release, since the `postinstall` fallback downloads exactly those assets. `publishConfig` targets `https://registry.npmjs.org/`.
 
 Source and icon licensing are available in the [repository](https://github.com/KeS1Ke/reminder-dsh). The plugin is distributed under [MIT](https://github.com/KeS1Ke/reminder-dsh/blob/main/LICENSE).

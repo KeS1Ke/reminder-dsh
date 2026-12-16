@@ -71,6 +71,7 @@ pub struct BadgeOverlayState {
     list: TaskbarListHandle,
     pub targets: Vec<TargetWindow>,
     badge_icon: isize,
+    badge_desc: String,
     /// Icons some window may still reference after a partially-failed
     /// update/rollback. Kept alive until a fully successful update (or
     /// Drop, after overlays are cleared) instead of being destroyed while
@@ -84,6 +85,7 @@ impl BadgeOverlayState {
             list,
             targets: Vec::new(),
             badge_icon: 0,
+            badge_desc: String::new(),
             retired_icons: Vec::new(),
         }
     }
@@ -101,45 +103,44 @@ impl BadgeOverlayState {
         let icon = render_badge_icon(value)?;
         let desc = format!("{} 个会话已完成", format_badge_text(value));
         let mut applied: Vec<TargetWindow> = Vec::new();
+        let mut failed: Vec<TargetWindow> = Vec::new();
+        let mut first_error: Option<String> = None;
         for &target in &self.targets {
             if !is_same_window(target) {
+                failed.push(target);
                 continue;
             }
-            if let Err(err) = self.list.set_overlay(target.hwnd, icon, &desc) {
-                // Partial success: roll the already-updated windows back
-                // to the previous icon (or clear them) so the badge does
-                // not show different counts on different windows.
-                let mut rollback_complete = true;
-                for done in &applied {
-                    if is_same_window(*done)
-                        && self
-                            .list
-                            .set_overlay(done.hwnd, self.badge_icon, &desc)
-                            .is_err()
-                    {
-                        rollback_complete = false;
-                    }
+            match self.list.set_overlay(target.hwnd, icon, &desc) {
+                Ok(()) => applied.push(target),
+                Err(err) => {
+                    first_error.get_or_insert(err);
+                    failed.push(target);
                 }
-                if rollback_complete {
-                    destroy_hicon(icon);
-                } else {
-                    // Some window still points at the new icon; keep it
-                    // alive (retired) rather than destroying it in use.
-                    self.retired_icons.push(icon);
-                }
-                return Err(err);
             }
-            applied.push(target);
         }
-        // Replace the previous handles only after every window points at
-        // the new icon.
-        if self.badge_icon != 0 {
+        if applied.is_empty() {
+            // Nothing updated: keep targets for a later retry and report.
+            destroy_hicon(icon);
+            return Err(first_error.unwrap_or_else(|| "No live taskbar target windows".to_string()));
+        }
+        // Partial success (e.g. one window closed mid-update): prune the
+        // dead/failed targets and keep the healthy windows' badge instead
+        // of erroring out and clearing every overlay on process exit.
+        // Windows that failed keep the previous icon handle alive via
+        // retired_icons until the next fully successful update.
+        if !failed.is_empty() && self.badge_icon != 0 {
+            self.retired_icons.push(self.badge_icon);
+        } else if self.badge_icon != 0 {
             destroy_hicon(self.badge_icon);
         }
-        for retired in self.retired_icons.drain(..) {
-            destroy_hicon(retired);
+        if failed.is_empty() {
+            for retired in self.retired_icons.drain(..) {
+                destroy_hicon(retired);
+            }
         }
+        self.targets = applied;
         self.badge_icon = icon;
+        self.badge_desc = desc;
         Ok(())
     }
 }

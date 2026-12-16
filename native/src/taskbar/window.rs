@@ -54,7 +54,8 @@ pub fn window_pid(hwnd: isize) -> u32 {
 }
 
 pub fn is_same_window(target: TargetWindow) -> bool {
-    is_window(target.hwnd) && (target.pid == 0 || window_pid(target.hwnd) == target.pid)
+    // pid 0 is never a valid owner: no bypass for unidentified windows.
+    target.pid != 0 && is_window(target.hwnd) && window_pid(target.hwnd) == target.pid
 }
 
 pub fn collect_owner_pids(host_pid: u32) -> HashSet<u32> {
@@ -115,6 +116,9 @@ unsafe fn enum_window_proc_inner(hwnd: *mut c_void, lparam: isize) {
     }
     let mut pid: u32 = 0;
     GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == 0 {
+        return;
+    }
     let target = TargetWindow {
         hwnd: hwnd as isize,
         pid,

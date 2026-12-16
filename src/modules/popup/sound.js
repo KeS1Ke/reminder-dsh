@@ -57,19 +57,25 @@ function wavSeconds(bytes) {
   if (bytes.length < 44 || bytes.toString('ascii', 0, 4) !== 'RIFF' || bytes.toString('ascii', 8, 12) !== 'WAVE') {
     throw new Error('无法读取 wav 音效')
   }
-  let offset = 12, fmt, dataSize = 0
+  let offset = 12, fmt, dataSize = 0, seenData = false
   while (offset + 8 <= bytes.length) {
     const id = bytes.toString('ascii', offset, offset + 4)
     const size = bytes.readUInt32LE(offset + 4)
     const start = offset + 8
     if (size > bytes.length - start) throw new Error('无法读取 wav 音效')
-    if (id === 'fmt ' && size >= 16) {
+    if (id === 'fmt ') {
+      // Duplicate fmt/data chunks let a forged file hide a long clip
+      // behind a short trailing chunk; reject them outright.
+      if (fmt || size < 16) throw new Error('无法读取 wav 音效')
       fmt = {
+        audioFormat: bytes.readUInt16LE(start),
         channels: bytes.readUInt16LE(start + 2),
         sampleRate: bytes.readUInt32LE(start + 4),
         bitsPerSample: bytes.readUInt16LE(start + 14),
       }
     } else if (id === 'data') {
+      if (seenData) throw new Error('无法读取 wav 音效')
+      seenData = true
       dataSize = size
     }
     offset = start + size + (size % 2)
@@ -77,7 +83,9 @@ function wavSeconds(bytes) {
   }
   // Duration comes from the sampling parameters, never the header byteRate,
   // which a forged file can inflate to hide a long clip.
-  if (!fmt || !dataSize || !fmt.channels || fmt.channels > 32 || !fmt.sampleRate
+  // Only uncompressed PCM / IEEE float: compressed formats (ADPCM, MP3-in-WAV)
+  // would make the byte-count duration meaningless.
+  if (!fmt || !dataSize || ![1, 3].includes(fmt.audioFormat) || !fmt.channels || fmt.channels > 32 || !fmt.sampleRate
     || ![8, 16, 24, 32].includes(fmt.bitsPerSample)) {
     throw new Error('无法读取 wav 音效')
   }

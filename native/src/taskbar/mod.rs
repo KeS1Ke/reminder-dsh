@@ -186,7 +186,12 @@ pub fn run_taskbar_badge() -> Result<(), String> {
             break;
         }
         if count != prev_count {
-            overlay.show_badge(count)?;
+            if let Err(err) = overlay.show_badge(count) {
+                eprintln!("Taskbar badge update failed: {err}");
+                if overlay.targets.is_empty() {
+                    break;
+                }
+            }
         }
 
         // Wait up to 150ms for the next control message so `stop` reacts immediately instead of
@@ -198,7 +203,12 @@ pub fn run_taskbar_badge() -> Result<(), String> {
                     break;
                 }
                 if count != prev {
-                    overlay.show_badge(count)?;
+                    if let Err(err) = overlay.show_badge(count) {
+                        eprintln!("Taskbar badge update failed: {err}");
+                        if overlay.targets.is_empty() {
+                            break;
+                        }
+                    }
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}

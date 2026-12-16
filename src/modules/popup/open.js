@@ -38,7 +38,9 @@ export function createSessionOpenRequests({ timeoutMs = 25_000, pendingTtlMs = d
       if (livePending()?.id === acknowledgedId) clearPending()
       const current = livePending()
       if (current) return Promise.resolve({ id: current.id, sessionId: current.sessionId })
-      if (waiters.size >= maxWaiters) return Promise.resolve()
+      // Over capacity: signal busy so the route answers 429 and the
+      // client backs off instead of tight-looping on an instant 204.
+      if (waiters.size >= maxWaiters) return Promise.resolve({ busy: true })
       return new Promise(resolve => {
         const settle = value => {
           clearTimeout(timer)

@@ -74,6 +74,94 @@ pub fn format_guid(u: u128) -> String {
     )
 }
 
+/// Minimal SHA-256 (FIPS 180-4) for instance-id normalization; avoids a
+/// crypto dependency for one short hash. Verified against known vectors
+/// in tests.
+fn sha256_hex(input: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (input.len() as u64).wrapping_mul(8);
+    let mut msg = input.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for block in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[4 * i],
+                block[4 * i + 1],
+                block[4 * i + 2],
+                block[4 * i + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, value) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(value);
+        }
+    }
+    h.iter().map(|v| format!("{v:08x}")).collect()
+}
+
+/// Canonical instance id, matching the JS host (`getInstanceId`): a 32-hex
+/// value passes through lowercased, anything else is SHA-256 hashed and
+/// truncated to 32 hex chars. Without this, `--cleanup` with a custom
+/// `REMINDER_DSH_INSTANCE_ID=work` derived a different identity than the
+/// JS host that created the registry keys.
+pub fn normalize_instance_id(raw: &str) -> String {
+    let id = raw.trim();
+    if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        id.to_ascii_lowercase()
+    } else {
+        sha256_hex(id.as_bytes())[..32].to_string()
+    }
+}
+
 /// Derive the identity for a raw instance id. `None`/empty/whitespace means
 /// "no instance" and yields `None` (legacy fixed identity).
 pub fn derive_instance(raw: Option<&str>) -> Option<InstanceIdentity> {
@@ -83,6 +171,8 @@ pub fn derive_instance(raw: Option<&str>) -> Option<InstanceIdentity> {
     }
     // Cap the hashed input so a pathological env value stays cheap; the cap
     // is on a char boundary and identical on both derivation ends.
+    let normalized = normalize_instance_id(id);
+    let id: &str = &normalized;
     let id: &str = if id.len() > 512 {
         let mut end = 512;
         while !id.is_char_boundary(end) {
@@ -182,6 +272,23 @@ pub fn shortcut_suffix(app_id: &str, instance: Option<&InstanceIdentity>) -> Str
     }
 }
 
+/// Whether a registry subkey name under AppUserModelId is one of ours:
+/// a base id, or a base id with a per-instance `.I<16hex>` suffix.
+/// Used by `--cleanup --all` enumeration; strict so foreign keys that
+/// merely share a prefix are never deleted.
+pub fn is_owned_app_id_name(name: &str) -> bool {
+    if is_base_app_id(name) {
+        return true;
+    }
+    BASE_APP_IDS.iter().any(|base| {
+        name.strip_prefix(base)
+            .and_then(|rest| rest.strip_prefix(".I"))
+            .is_some_and(|suffix| {
+                suffix.len() == 16 && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+    })
+}
+
 /// All app ids this process owns (for `--cleanup`): the five base ids, or
 /// their effective forms when an instance is set.
 pub fn owned_app_ids(instance: Option<&InstanceIdentity>) -> Vec<String> {
@@ -226,6 +333,38 @@ mod tests {
         assert_eq!((a.clsid_u128 >> 62) & 0x3, 2);
         assert_eq!(a.clsid_str, format_guid(a.clsid_u128));
         assert!(a.clsid_str.starts_with('{') && a.clsid_str.ends_with('}'));
+    }
+
+    #[test]
+    fn normalization_matches_js_host() {
+        // SHA-256("work") truncated, as computed by Node createHash.
+        assert_eq!(
+            normalize_instance_id("work"),
+            "00e13ed7af55b27622f1d6eab5bec014"
+        );
+        assert_eq!(
+            normalize_instance_id("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        // Direct --cleanup with a custom id derives the JS host's identity.
+        assert_eq!(
+            derive_instance(Some("work")),
+            derive_instance(Some("00e13ed7af55b27622f1d6eab5bec014"))
+        );
+    }
+
+    #[test]
+    fn owned_app_id_names_are_strict() {
+        assert!(is_owned_app_id_name("KeS1Ke.DSH"));
+        assert!(is_owned_app_id_name("KeS1Ke.DSH.5.I0123456789abcdef"));
+        assert!(!is_owned_app_id_name("KeS1Ke.DSH.6"));
+        assert!(!is_owned_app_id_name("KeS1Ke.DSH.Ixyz"));
+        assert!(!is_owned_app_id_name("KeS1Ke.DSHX.I0123456789abcdef"));
+        assert!(!is_owned_app_id_name("Other.App"));
     }
 
     #[test]

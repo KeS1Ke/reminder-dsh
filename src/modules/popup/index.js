@@ -5,6 +5,7 @@ import { summarizeCompletion } from './summary.js'
 import { createReminderQueue } from './queue.js'
 import { createSessionOpenRequests } from './open.js'
 import { customSoundPath, maxSoundBytes, removeCustomSound, saveCustomSound } from './sound.js'
+import { readBodyLimited } from '../../native-helper.js'
 
 const defaultSound = fileURLToPath(new URL('../../../assets/ding.wav', import.meta.url))
 
@@ -27,8 +28,8 @@ function currentSound(config) {
   if (!config.soundEnabled.get()) return {}
   const custom = customSoundPath()
   // A custom sound that fails validation already fell back inside
-  // customSoundPath; if playback still fails, the toast retries with the
-  // default ding rather than going silent.
+  // customSoundPath; if playback still fails, the helper itself falls
+  // back to the default ding rather than going silent.
   return custom ? { sound: custom, fallbackSound: defaultSound } : { sound: defaultSound }
 }
 
@@ -39,30 +40,8 @@ function currentSound(config) {
  * the cap. (The route is registered as buffered, so a host that pre-buffers
  * without content-length can only be capped after the fact.)
  */
-export async function readLimitedBody(request, limit = maxSoundBytes) {
-  const declared = Number(request.headers?.get?.('content-length'))
-  if (Number.isFinite(declared) && declared > limit) {
-    throw new Error('音效文件过大或为空')
-  }
-  if (request.body && typeof request.body.getReader === 'function') {
-    const reader = request.body.getReader()
-    const chunks = []
-    let total = 0
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      total += value.byteLength
-      if (total > limit) {
-        try { await reader.cancel() } catch {}
-        throw new Error('音效文件过大或为空')
-      }
-      chunks.push(Buffer.from(value))
-    }
-    return Buffer.concat(chunks, total)
-  }
-  const body = Buffer.from(await request.arrayBuffer())
-  if (body.length > limit) throw new Error('音效文件过大或为空')
-  return body
+export function readLimitedBody(request, limit = maxSoundBytes) {
+  return readBodyLimited(request, limit, undefined, '音效文件过大或为空')
 }
 
 /** Owner-only routes for the optional toast sound and focused session-open handoff. */
@@ -82,6 +61,7 @@ function attachRoutes(ctx, requests, logger) {
           const acknowledgedId = new URL(request.url).searchParams.get('ack')
           const open = await requests.take(acknowledgedId, request.signal)
           const headers = { 'cache-control': 'no-store' }
+          if (open?.busy) return new Response(null, { status: 429, headers })
           return open ? Response.json(open, { headers }) : new Response(null, { status: 204, headers })
         },
       }],

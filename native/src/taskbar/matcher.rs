@@ -100,7 +100,7 @@ where
 /// ancestor walk stops: every app is ultimately a child of the shell, so
 /// including e.g. explorer.exe would match unrelated shell windows whose
 /// title happens to contain the filter.
-const SHELL_PROCESSES: [&str; 8] = [
+const SHELL_PROCESSES: [&str; 12] = [
     "explorer.exe",
     "svchost.exe",
     "services.exe",
@@ -109,6 +109,12 @@ const SHELL_PROCESSES: [&str; 8] = [
     "csrss.exe",
     "smss.exe",
     "conhost.exe",
+    // Terminals/shells hosting a dev backend: matching their windows by
+    // title would badge the wrong app.
+    "windowsterminal.exe",
+    "pwsh.exe",
+    "powershell.exe",
+    "cmd.exe",
 ];
 
 /// Ancestor pids of `host_pid` (including itself) that may own the target

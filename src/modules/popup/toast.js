@@ -169,6 +169,10 @@ export function createWindowsToast(config, launchHost = spawn, helper, options =
             handleActivation(state, msg)
             continue
           }
+          if (msg.type === 'error') {
+            logger.warn(`通知辅助程序报告错误：${msg.error ?? '未知错误'}`)
+            continue
+          }
           if (msg.type === 'show-result') {
             const waiter = waiters.get(msg.id)
             if (!waiter) continue
@@ -322,21 +326,23 @@ export function createWindowsToast(config, launchHost = spawn, helper, options =
             payload.appId = stackIds[stackIndex]
             if (typeof currentSound === 'string' && currentSound) payload.sound = currentSound
             else delete payload.sound
+            // The helper falls back to this sound itself when the custom
+            // one fails to play; a JS retry after show-result never fired
+            // because playback errors do not fail the show.
+            if (typeof fallbackSound === 'string' && fallbackSound && fallbackSound !== currentSound) {
+              payload.fallbackSound = fallbackSound
+            } else delete payload.fallbackSound
             arm()
             try {
               await requestToast(payload)
             } catch (error) {
               if (signal.aborted) return
               // Retry once when it cannot lose the notification: approvals
-              // (a duplicate banner dedupes through the decision routes),
-              // or a custom sound the helper explicitly rejected, retried
-              // with the fallback sound instead of going silent.
-              const soundRetry = error.showResult && currentSound && fallbackSound !== currentSound
-              if (attempt === 0 && (onDecision || soundRetry)) {
-                if (soundRetry) currentSound = fallbackSound
-                // An identity-registration failure may be per-appId; the
-                // approval retry uses the next stacking identity.
-                if (onDecision) stackIndex = (stackIndex + 1) % stackIds.length
+              // (a duplicate banner dedupes through the decision routes).
+              // An identity-registration failure may be per-appId, so the
+              // retry uses the next stacking identity.
+              if (attempt === 0 && onDecision) {
+                stackIndex = (stackIndex + 1) % stackIds.length
                 continue
               }
               throw error

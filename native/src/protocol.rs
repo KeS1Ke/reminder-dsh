@@ -42,7 +42,12 @@ pub fn read_line_capped<R: BufRead>(
     let mut buf: Vec<u8> = Vec::new();
     let mut too_long = false;
     loop {
-        let chunk = reader.fill_buf()?;
+        // Retry interrupted reads instead of tearing down the host loop.
+        let chunk = match reader.fill_buf() {
+            Ok(chunk) => chunk,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
         if chunk.is_empty() {
             if buf.is_empty() && !too_long {
                 return Ok(None);
@@ -98,6 +103,8 @@ pub struct ShowToastPayload {
     pub reply_label: Option<String>,
     pub approval: Option<Vec<ApprovalButton>>,
     pub sound: Option<String>,
+    /// Played by the helper itself when `sound` fails to play.
+    pub fallback_sound: Option<String>,
     pub assets_dir: Option<String>,
 }
 
@@ -134,6 +141,11 @@ impl ShowToastPayload {
         check("open", self.open.as_deref(), MAX_ARGUMENT_CHARS)?;
         check("reply", self.reply.as_deref(), MAX_ARGUMENT_CHARS)?;
         check("sound", self.sound.as_deref(), MAX_PATH_CHARS)?;
+        check(
+            "fallbackSound",
+            self.fallback_sound.as_deref(),
+            MAX_PATH_CHARS,
+        )?;
         check("assetsDir", self.assets_dir.as_deref(), MAX_PATH_CHARS)?;
         check("appId", self.app_id.as_deref(), MAX_LABEL_CHARS)?;
         if let Some(buttons) = &self.approval {

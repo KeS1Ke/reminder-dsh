@@ -137,6 +137,16 @@ extern "system" {
     ) -> i32;
     pub fn RegCloseKey(h_key: HKey) -> i32;
     pub fn RegDeleteTreeW(h_key: HKey, lp_sub_key: *const u16) -> i32;
+    pub fn RegEnumKeyExW(
+        h_key: HKey,
+        dw_index: u32,
+        lp_name: *mut u16,
+        lpcch_name: *mut u32,
+        lp_reserved: *mut u32,
+        lp_class: *mut u16,
+        lpcch_class: *mut u32,
+        lpft_last_write_time: *mut c_void,
+    ) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -360,4 +370,39 @@ pub fn reg_delete_tree_hkcu(subkey: &str) -> Result<(), String> {
     } else {
         Err(format!("RegDeleteTreeW failed for {subkey}: {status}"))
     }
+}
+
+/// List immediate subkey names under an HKCU key (for `--cleanup --all`).
+/// A missing key yields an empty list.
+pub fn reg_list_subkeys_hkcu(subkey: &str) -> Vec<String> {
+    let subkey_w = to_wide(subkey);
+    let mut hkey: HKey = ptr::null_mut();
+    let status =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey_w.as_ptr(), 0, KEY_READ, &mut hkey) };
+    if status != 0 {
+        return Vec::new();
+    }
+    let _guard = RegKeyGuard(hkey);
+    let mut names = Vec::new();
+    for index in 0..4096u32 {
+        let mut buf = vec![0u16; 512];
+        let mut len = buf.len() as u32;
+        let status = unsafe {
+            RegEnumKeyExW(
+                hkey,
+                index,
+                buf.as_mut_ptr(),
+                &mut len,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        if status != 0 {
+            break; // ERROR_NO_MORE_ITEMS or an error: stop enumerating.
+        }
+        names.push(from_wide_buf(&buf[..(len as usize).min(buf.len())]));
+    }
+    names
 }

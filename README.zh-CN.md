@@ -99,16 +99,16 @@ dsh plugin --profile desktop add @kesike/reminder-dsh
 
 卸载**不会**自动删除插件向 Windows 注册的当前用户项目。如果已没有其他 profile 或实例在使用本插件，可以手动删除：
 
-- **注册表：** `HKCU\Software\Classes\AppUserModelId\KeS1Ke.DSH` 以及 `KeS1Ke.DSH.2` 到 `KeS1Ke.DSH.5` 这几个项（显示名、图标、激活器和快捷方式目标等值）。
-- **开始菜单快捷方式：** 文件夹 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\DeepSeek Harness Notifications\`，其中最多 5 个快捷方式（`DeepSeek Harness.lnk` 以及 `DeepSeek Harness 2.lnk` 到 `DeepSeek Harness 5.lnk`，每个通知身份一个）。仅在检测到 DSH Desktop 时创建。
+- **注册表：** `HKCU\Software\Classes\AppUserModelId\KeS1Ke.DSH[.2-.5]`，以及带 `.I<16位十六进制>` 后缀的按实例变体（例如 `KeS1Ke.DSH.2.I0123456789abcdef`）——JS 宿主总是派生按实例身份，运行时实际创建的是带后缀的项（显示名、图标、激活器和快捷方式目标等值）。
+- **开始菜单快捷方式：** 文件夹 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\DeepSeek Harness Notifications\`，每个实例最多 5 个快捷方式（`DeepSeek Harness (<8位十六进制>).lnk`、`DeepSeek Harness 2 (<8位十六进制>).lnk` 等）。仅在检测到 DSH Desktop 时创建。
+
+helper 本身可以删除这些注册表项和快捷方式——`--cleanup --all` 会枚举全部按实例身份（推荐，因为派生的实例 ID 无法手工得知）；单独 `--cleanup` 只删旧版项，或 `REMINDER_DSH_INSTANCE_ID` 指定的实例（归一化方式与 JS 宿主一致）：
 - **helper 缓存：** `%LOCALAPPDATA%\kesike-reminder-dsh\`，其中 `bin\<版本>\` 下存放下载的 helper 二进制。
 - **自定义音效：** `%LOCALAPPDATA%\KeS1Ke\reminder-dsh\`，其中存放上传的 `notification-sound.wav` 或 `notification-sound.mp3`。
 
 ```powershell
-foreach ($id in 'KeS1Ke.DSH', 'KeS1Ke.DSH.2', 'KeS1Ke.DSH.3', 'KeS1Ke.DSH.4', 'KeS1Ke.DSH.5') {
-  reg.exe delete "HKCU\Software\Classes\AppUserModelId\$id" /f 2>$null
-}
-Remove-Item -Recurse -Force "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\DeepSeek Harness Notifications" -ErrorAction SilentlyContinue
+# 指向任意一份 helper（包内 bin/、缓存或自行编译的版本）：
+& "$env:LOCALAPPDATA\kesike-reminder-dsh\bin\<版本>\dsh-reminder-helper.exe" --cleanup --all
 Remove-Item -Recurse -Force "$env:LOCALAPPDATA\kesike-reminder-dsh", "$env:LOCALAPPDATA\KeS1Ke\reminder-dsh" -ErrorAction SilentlyContinue
 ```
 
@@ -129,6 +129,6 @@ npm pack --dry-run
 
 设置页浏览器测试用 esbuild（仅该测试使用的 devDependency，不是运行时依赖）在内存中打包 React 和 `react-dom/client`，因为 React 19 不再提供 UMD 构建。
 
-CI 在 Ubuntu 和 Windows 上以 Node 24 与 26 运行 Node 测试，在 Windows runner 上编译并测试 Rust helper，并检查两个 npm 包的打包内容（包括 helper 子包的 tarball 中确实含有 `bin/dsh-reminder-helper.exe`，缺失时明确失败）。发布时请保持主包、helper 子包与原生 crate 版本一致，以该版本发布两个 npm 包，并把 `dsh-reminder-helper-win32-x64.exe` 及其 `.sha256` 校验文件附到对应的 `v<版本>` GitHub Release 上，因为 `postinstall` 兜底下载的正是这两个资产。`publishConfig` 已指向 `https://registry.npmjs.org/`。
+CI 目前在 Ubuntu 和 Windows 上以 Node 24 运行 Node 测试，在 Windows runner 上编译并测试 Rust helper，并对两个 npm 包做 dry-run 打包。更严格的发布检查（`.github/scripts/check-release-packages.mjs`：主包、helper 子包、Cargo crate 与 lockfile 版本精确一致，主包 tarball 不含 `bin/`，helper 子包 tarball 仅含二进制与文档/许可证）与 Node 26 矩阵已准备好，但尚未接入 workflow。发布时请保持主包、helper 子包与原生 crate 版本一致，以该版本发布两个 npm 包，并把 `dsh-reminder-helper-win32-x64.exe` 及其 `.sha256` 校验文件附到对应的 `v<版本>` GitHub Release 上，因为 `postinstall` 兜底下载的正是这两个资产。`publishConfig` 已指向 `https://registry.npmjs.org/`。
 
 插件代码采用 [MIT](https://github.com/KeS1Ke/reminder-dsh/blob/main/LICENSE) 许可证，图标来源及许可见 [资源说明](https://github.com/KeS1Ke/reminder-dsh/blob/main/assets/README.md)。

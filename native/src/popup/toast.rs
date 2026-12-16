@@ -23,12 +23,14 @@ static DESKTOP_PATH: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None)
 const DESKTOP_PATH_TTL: Duration = Duration::from_secs(60);
 
 pub fn get_desktop_path() -> Option<String> {
-    if let Ok(guard) = DESKTOP_PATH.lock() {
-        if let Some((checked_at, cached)) = &*guard {
-            let fresh = checked_at.elapsed() < DESKTOP_PATH_TTL;
+    // Clone out of the cache, then validate freshness/existence without
+    // holding the lock across disk I/O.
+    let cached = DESKTOP_PATH.lock().ok().and_then(|guard| guard.clone());
+    if let Some((checked_at, cached)) = cached {
+        if checked_at.elapsed() < DESKTOP_PATH_TTL {
             match cached {
-                Some(exe) if Path::new(exe).is_file() => return Some(exe.clone()),
-                None if fresh => return None,
+                Some(exe) if Path::new(&exe).is_file() => return Some(exe),
+                None => return None,
                 _ => {}
             }
         }
@@ -114,7 +116,11 @@ pub fn build_toast_document(
         reply_placeholder: payload.reply_placeholder.as_deref(),
         reply_label: payload.reply_label.as_deref(),
         approval: &approval_vec,
-        has_sound: payload.sound.as_deref().is_some_and(|s| !s.is_empty()),
+        has_sound: payload.sound.as_deref().is_some_and(|s| !s.is_empty())
+            || payload
+                .fallback_sound
+                .as_deref()
+                .is_some_and(|s| !s.is_empty()),
     });
 
     let doc = XmlDocument::new().map_err(|e| format!("XmlDocument::new failed: {e}"))?;
@@ -143,8 +149,17 @@ pub fn show_toast_payload(
     notifier
         .Show(&toast)
         .map_err(|e| format!("ToastNotifier::Show failed: {e}"))?;
-    if let Some(sound_path) = payload.sound.as_deref().filter(|s| !s.is_empty()) {
-        play_sound(sound_path, async_sound);
+    match payload.sound.as_deref().filter(|s| !s.is_empty()) {
+        Some(sound_path) => play_sound(
+            sound_path,
+            payload.fallback_sound.as_deref().filter(|s| !s.is_empty()),
+            async_sound,
+        ),
+        None => {
+            if let Some(fallback) = payload.fallback_sound.as_deref().filter(|s| !s.is_empty()) {
+                play_sound(fallback, None, async_sound);
+            }
+        }
     }
     Ok(())
 }

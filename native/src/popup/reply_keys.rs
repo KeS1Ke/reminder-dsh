@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -126,32 +126,33 @@ extern "system" {
     fn ImmGetDefaultIMEWnd(hwnd: *mut c_void) -> *mut c_void;
 }
 
-static ARMED: AtomicI32 = AtomicI32::new(0);
-/// Epoch-millis deadline after which the arm lapses (0 = no deadline).
-/// Refreshed by every `arm()`; see `reply_keys_logic::ARM_TTL_MS`.
-static ARM_DEADLINE_MS: AtomicU64 = AtomicU64::new(0);
+/// (arm count, monotonic-millis deadline; 0 = no deadline). One mutex so
+/// expiry reset and a concurrent arm() cannot tear each other.
+static ARM_STATE: Mutex<(i32, u64)> = Mutex::new((0, 0));
 static THREAD_ID: AtomicU32 = AtomicU32::new(0);
 /// (generation, handle). The generation lets an exiting hook thread clear
 /// only its own slot, never a successor's.
 static WORKER: Mutex<Option<(u64, JoinHandle<()>)>> = Mutex::new(None);
 static WORKER_GEN: AtomicU64 = AtomicU64::new(0);
 
+/// Monotonic millis since first use: immune to wall-clock adjustments
+/// and sleep/wake jumps that SystemTime would suffer.
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
 /// Whether the hook is currently armed, enforcing the TTL: an expired arm
 /// resets the count so a forgotten arm cannot keep the hook alive.
 fn armed_now() -> bool {
-    if ARMED.load(Ordering::Acquire) <= 0 {
+    let Ok(mut state) = ARM_STATE.lock() else {
+        return false;
+    };
+    if state.0 <= 0 {
         return false;
     }
-    if armed_expired(now_ms(), ARM_DEADLINE_MS.load(Ordering::Acquire)) {
-        ARMED.store(0, Ordering::Release);
-        ARM_DEADLINE_MS.store(0, Ordering::Release);
+    if armed_expired(now_ms(), state.1) {
+        *state = (0, 0);
         return false;
     }
     true
@@ -169,7 +170,7 @@ struct HookState {
     /// re-checked against the window's current pid + class each time, so
     /// HWND/pid reuse cannot silently inherit a stale verdict for a
     /// different window).
-    pid_cache: Vec<(u32, bool)>,
+    pid_cache: Vec<(u32, bool, Instant)>,
 }
 
 impl Default for HookState {
@@ -191,22 +192,21 @@ thread_local! {
 }
 
 pub fn arm() {
-    ARM_DEADLINE_MS.store(arm_deadline_ms(now_ms()), Ordering::Release);
-    ARMED.fetch_add(1, Ordering::AcqRel);
+    if let Ok(mut state) = ARM_STATE.lock() {
+        state.1 = arm_deadline_ms(now_ms());
+        state.0 = state.0.saturating_add(1);
+    }
+    // Self-heal entry point: if the hook thread died, restart it here
+    // instead of nudging a dead thread forever.
+    start();
     nudge();
 }
 
 pub fn disarm() {
-    let mut prev = ARMED.load(Ordering::Acquire);
-    while prev > 0 {
-        match ARMED.compare_exchange_weak(prev, prev - 1, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => {
-                if prev == 1 {
-                    ARM_DEADLINE_MS.store(0, Ordering::Release);
-                }
-                break;
-            }
-            Err(actual) => prev = actual,
+    if let Ok(mut state) = ARM_STATE.lock() {
+        state.0 = state.0.saturating_sub(1).max(0);
+        if state.0 == 0 {
+            state.1 = 0;
         }
     }
     nudge();
@@ -275,8 +275,21 @@ pub fn stop() {
     // Take the handle, then join without holding the lock: the exiting
     // thread clears its own slot and would deadlock against a held lock.
     let handle = WORKER.lock().ok().and_then(|mut slot| slot.take());
-    if let Some((_, handle)) = handle {
-        let _ = handle.join();
+    if let Some((generation, handle)) = handle {
+        // Bounded join: a wedged hook thread must not hang shutdown. If it
+        // outlives the grace period, put it back so a later start() can
+        // reap/restart once it finally exits.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !handle.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if handle.is_finished() {
+            let _ = handle.join();
+        } else if let Ok(mut slot) = WORKER.lock() {
+            if slot.is_none() {
+                *slot = Some((generation, handle));
+            }
+        }
     }
 }
 
@@ -319,7 +332,10 @@ fn is_notification_window(st: &mut HookState, hwnd: *mut c_void) -> bool {
         return false;
     }
 
-    if let Some(&(_, cached)) = st.pid_cache.iter().find(|(p, _)| *p == pid) {
+    // Cache entries expire: a reused pid must not inherit the old verdict.
+    st.pid_cache
+        .retain(|(_, _, at)| at.elapsed() < Duration::from_secs(60));
+    if let Some(&(_, cached, _)) = st.pid_cache.iter().find(|(p, _, _)| *p == pid) {
         st.seen_notification = cached;
         return cached;
     }
@@ -342,7 +358,8 @@ fn is_notification_window(st: &mut HookState, hwnd: *mut c_void) -> bool {
         if st.pid_cache.len() >= 32 {
             st.pid_cache.clear();
         }
-        st.pid_cache.push((pid, st.seen_notification));
+        st.pid_cache
+            .push((pid, st.seen_notification, Instant::now()));
     }
     st.seen_notification
 }
@@ -385,7 +402,11 @@ fn install_if_needed() {
 /// re-identified instead of inheriting the old verdict.
 fn install_if_needed_inner(force_recheck: bool) {
     HOOK_STATE.with(|cell| {
-        let mut st = cell.borrow_mut();
+        // try_borrow: a re-entrant callback (external Win32 call below
+        // pumping messages) must skip, never panic across the FFI boundary.
+        let Ok(mut st) = cell.try_borrow_mut() else {
+            return;
+        };
         if force_recheck {
             st.seen_hwnd = ptr::null_mut();
             st.seen_pid = 0;
@@ -416,7 +437,9 @@ fn swallow_enter(w_param: usize, l_param: isize) -> bool {
     let injected = (key.flags & LLKHF_INJECTED) != 0;
 
     HOOK_STATE.with(|cell| {
-        let mut st = cell.borrow_mut();
+        let Ok(mut st) = cell.try_borrow_mut() else {
+            return false;
+        };
         if !armed_now() {
             st.text.reset();
             return false;
@@ -476,8 +499,9 @@ unsafe extern "system" fn on_key(code: i32, w_param: usize, l_param: isize) -> i
         }
         return 1;
     }
-    let hook = HOOK_STATE.with(|cell| cell.borrow().hook);
-    CallNextHookEx(hook, code, w_param, l_param)
+    // hhk is ignored by Windows; passing null avoids reading HOOK_STATE
+    // (possibly borrowed by a re-entrant caller) outside catch_unwind.
+    CallNextHookEx(ptr::null_mut(), code, w_param, l_param)
 }
 
 fn hook_loop(generation: u64, ready: Arc<(Mutex<bool>, Condvar)>) {
@@ -508,7 +532,9 @@ fn hook_loop(generation: u64, ready: Arc<(Mutex<bool>, Condvar)>) {
         });
         install_if_needed();
         signal_ready(&ready);
-        SetTimer(
+        // With a NULL hwnd the system assigns the timer id; save the
+        // returned value for WM_TIMER matching and KillTimer.
+        let timer_id = SetTimer(
             ptr::null_mut(),
             REEVALUATE_TIMER_ID,
             REEVALUATE_INTERVAL_MS,
@@ -516,7 +542,8 @@ fn hook_loop(generation: u64, ready: Arc<(Mutex<bool>, Condvar)>) {
         );
 
         while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
-            if msg.message == REEVALUATE_ID || msg.message == WM_TIMER {
+            if msg.message == REEVALUATE_ID || (msg.message == WM_TIMER && msg.w_param == timer_id)
+            {
                 // Also enforces the arm TTL when nothing else changes.
                 let _ = std::panic::catch_unwind(|| install_if_needed_inner(true));
             } else if msg.message == SEND_MESSAGE_ID {
@@ -527,7 +554,9 @@ fn hook_loop(generation: u64, ready: Arc<(Mutex<bool>, Condvar)>) {
             }
         }
 
-        KillTimer(ptr::null_mut(), REEVALUATE_TIMER_ID);
+        if timer_id != 0 {
+            KillTimer(ptr::null_mut(), timer_id);
+        }
         HOOK_STATE.with(|cell| {
             let mut st = cell.borrow_mut();
             if !st.hook.is_null() {

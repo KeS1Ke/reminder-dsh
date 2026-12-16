@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
@@ -138,10 +138,11 @@ export function resolveHelperBinary({
 }
 
 /** Read a response body with a hard size cap, streaming when possible. */
-async function readBodyLimited(response, limit, url) {
+export async function readBodyLimited(response, limit, url, tooLargeMessage) {
+  const tooLarge = () => new Error(tooLargeMessage ?? `下载内容过大 (${url})`)
   const declared = Number(response.headers?.get?.('content-length'))
   if (Number.isFinite(declared) && declared > limit) {
-    throw new Error(`下载内容过大 (${url})`)
+    throw tooLarge()
   }
   if (response.body && typeof response.body.getReader === 'function') {
     const reader = response.body.getReader()
@@ -153,7 +154,7 @@ async function readBodyLimited(response, limit, url) {
       total += value.byteLength
       if (total > limit) {
         try { await reader.cancel() } catch {}
-        throw new Error(`下载内容过大 (${url})`)
+        throw tooLarge()
       }
       chunks.push(Buffer.from(value))
     }
@@ -161,7 +162,7 @@ async function readBodyLimited(response, limit, url) {
   }
   // Fallback for non-streaming fetch implementations: cap after buffering.
   const buffer = Buffer.from(await response.arrayBuffer())
-  if (buffer.length > limit) throw new Error(`下载内容过大 (${url})`)
+  if (buffer.length > limit) throw tooLarge()
   return buffer
 }
 
@@ -206,16 +207,18 @@ export async function downloadHelperBinary({
   verifySha256(buffer, expectedSha)
 
   mkdirSync(dirname(targetPath), { recursive: true })
-  const suffix = `.tmp-${process.pid}-${Date.now()}`
+  const suffix = `.tmp-${process.pid}-${randomBytes(6).toString('hex')}`
   const tempPath = `${targetPath}${suffix}`
   const tempShaPath = `${targetPath}.sha256${suffix}`
   try {
-    writeFileSync(tempPath, buffer)
-    writeFileSync(tempShaPath, `${expectedSha}  ${HELPER_BINARY_NAME}\n`)
-    renameSync(tempPath, targetPath)
-    // Sidecar last: a crash in between leaves a digest mismatch, which the
-    // next resolve treats as "re-download", never as trusted.
+    writeFileSync(tempPath, buffer, { flag: 'wx' })
+    writeFileSync(tempShaPath, `${expectedSha}  ${HELPER_BINARY_NAME}\n`, { flag: 'wx' })
+    // Sidecar first: a crash in between leaves either no binary or a
+    // digest mismatch against the old binary, both of which the next
+    // resolve treats as "re-download" — never a trusted binary with no
+    // sidecar to verify against.
     renameSync(tempShaPath, `${targetPath}.sha256`)
+    renameSync(tempPath, targetPath)
   } catch (error) {
     try { rmSync(tempPath, { force: true }) } catch {}
     try { rmSync(tempShaPath, { force: true }) } catch {}
@@ -224,7 +227,7 @@ export async function downloadHelperBinary({
   return targetPath
 }
 
-const writableErrors = new Set(['EACCES', 'EPERM', 'EROFS'])
+const writableErrors = new Set(['EACCES', 'EPERM', 'EROFS', 'EBUSY'])
 
 export async function ensureHelperBinary(options = {}) {
   const resolved = resolveHelperBinary(options)

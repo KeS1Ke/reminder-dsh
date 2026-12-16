@@ -23,6 +23,14 @@ export function excerpt(text, limit) {
   return characters.length > limit ? characters.slice(0, limit - 1).join('') + '…' : characters.join('')
 }
 
+/** Keep head and tail of long text, marking the elided middle. */
+export function truncateMiddle(text, headChars, tailChars = headChars) {
+  const clean = sanitizeText(text)
+  if (clean.length <= headChars + tailChars) return clean
+  return truncateText(clean, headChars) + '\n[中间内容已截断]\n'
+    + truncateText(sanitizeText(clean.slice(-tailChars)), tailChars)
+}
+
 /** Collapse line breaks so the character budget also bounds the rendered line count. */
 function compact(text) {
   return sanitizeText(text).replace(/\s*\n\s*/g, ' ').trim()
@@ -86,9 +94,7 @@ export async function summarizeCompletion(llm, config, { completedText, route, s
       if (!route?.provider || !route?.model) throw new Error('无法取得当前会话模型')
       // Keep both the result and closing caveats when a final answer is unusually long.
       const cleanText = sanitizeText(completedText)
-      const input = cleanText.length > 12000
-        ? truncateText(cleanText, 6000) + '\n[中间内容已截断]\n' + truncateText(cleanText.slice(-6000), 6000)
-        : cleanText
+      const input = truncateMiddle(cleanText, 6000)
       const call = await llm.prepareCall({
         provider: route.provider, model: route.model, maxTokens: 512,
       }, abort.signal, (controls, model) => {
@@ -109,7 +115,11 @@ export async function summarizeCompletion(llm, config, { completedText, route, s
         abort.signal.throwIfAborted()
         if (chunk.type === 'text-delta') {
           output += chunk.text
-          if (output.length > maxStreamChars) throw new Error('AI 总结输出过长')
+          if (output.length > maxStreamChars) {
+            const error = new Error('AI 总结输出过长')
+            abort.abort(error)
+            throw error
+          }
         }
         if (chunk.type === 'finish') finish = chunk.reason
       }

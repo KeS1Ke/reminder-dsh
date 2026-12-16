@@ -34,11 +34,16 @@ export function createToastReplies({
     routes.set(token, entry)
     peers?.add(entry)
     signal?.addEventListener('abort', onAbort, { once: true })
-    // Bound retained routes (open routes included): evict least recently used.
+    // Bound retained routes: evict open routes first, then one-shot
+    // replies, and decision pairs only as a pair (never tear allow/reject).
     while (routes.size > maxRoutes) {
-      const oldest = routes.values().next().value
-      if (!oldest || oldest === entry) break
-      oldest.release()
+      const entries = [...routes.values()].filter(e => e !== entry)
+      if (!entries.length) break
+      const victim = entries.find(e => e.onOpen)
+        ?? entries.find(e => !e.peers?.size)
+        ?? entries[0]
+      if (victim.peers?.size) for (const peer of [...victim.peers]) peer.release()
+      else victim.release()
     }
     return entry
   }
@@ -46,7 +51,9 @@ export function createToastReplies({
   function lookup(match) {
     if (!match) return undefined
     const [, prefix, token] = match
-    if (prefix && instanceId && prefix !== instanceId) return undefined
+    // With an instance configured, a bare (prefix-less) token is foreign.
+    if (instanceId && prefix !== instanceId) return undefined
+    if (!instanceId && prefix) return undefined
     return routes.get(token)
   }
 
@@ -62,50 +69,56 @@ export function createToastReplies({
   }
 
   /**
-   * Validate and start delivery synchronously. `accepted` means the route
-   * was received (the ack semantics shared with the helper); `delivery`
-   * settles later with the callback outcome and never rejects.
+   * Validate and start delivery. The callback runs synchronously so a
+   * sync failure (stale approval, closed session) is reported in the ack
+   * (accepted:false) instead of being swallowed after an ok ack; only a
+   * returned promise settles later via `delivery`. One-shot routes are
+   * consumed by the first activation: repeats are rejected, not re-acked.
    */
   function accept(argument, input) {
     const rejected = { accepted: false, delivery: Promise.resolve(false) }
     if (disposed || typeof argument !== 'string') return rejected
+    const runSync = fn => {
+      try {
+        const result = fn()
+        return { accepted: true, delivery: Promise.resolve(result).then(() => true, () => false) }
+      } catch {
+        return rejected
+      }
+    }
 
     const openMatch = openPattern.exec(argument)
     if (openMatch) {
       const route = lookup(openMatch)
       if (!route?.onOpen) return rejected
       touch(route)
-      const delivery = Promise.resolve().then(() => route.onOpen()).then(() => true, () => false)
-      return { accepted: true, delivery }
+      return runSync(() => route.onOpen())
     }
 
     const decisionMatch = decisionPattern.exec(argument)
     if (decisionMatch) {
       const route = lookup(decisionMatch)
-      if (!route || (!route.onReply && !route.delivery)) return rejected
-      if (!route.delivery) {
-        const decision = route.onReply
-        route.onReply = undefined
-        // One decision settles the request: release the sibling button route.
-        for (const peer of [...route.peers ?? []]) if (peer !== route) peer.release()
-        route.delivery = Promise.resolve().then(() => decision()).then(() => true, () => false)
-      }
-      return { accepted: true, delivery: route.delivery }
+      if (!route?.onReply) return rejected
+      const decision = route.onReply
+      route.onReply = undefined
+      for (const peer of [...route.peers ?? []]) if (peer !== route) peer.release()
+      const outcome = runSync(decision)
+      route.delivery = outcome.delivery
+      route.release()
+      return outcome
     }
 
     const replyMatch = replyPattern.exec(argument)
     if (replyMatch) {
       const route = lookup(replyMatch)
       const text = typeof input?.reply === 'string' ? input.reply.trim() : ''
-      if (!route || (!route.onReply && !route.delivery) || !text || text.length > maxReplyChars) {
-        return rejected
-      }
-      if (!route.delivery) {
-        const reply = route.onReply
-        route.onReply = undefined
-        route.delivery = Promise.resolve().then(() => reply(text)).then(() => true, () => false)
-      }
-      return { accepted: true, delivery: route.delivery }
+      if (!route?.onReply || !text || text.length > maxReplyChars) return rejected
+      const reply = route.onReply
+      route.onReply = undefined
+      const outcome = runSync(() => reply(text))
+      route.delivery = outcome.delivery
+      route.release()
+      return outcome
     }
 
     return rejected
