@@ -7,6 +7,13 @@ import { createTaskbarNotifier } from '../src/modules/taskbar/windows.js'
 import { Config, createTaskbarModule } from '../src/modules/taskbar/index.js'
 import { resolveHelperBinary } from '../src/native-helper.js'
 
+function drain(stream) {
+  const chunks = []
+  let chunk
+  while ((chunk = stream.read()) !== null) chunks.push(chunk)
+  return chunks.length ? Buffer.concat(chunks) : null
+}
+
 function rig() {
   const calls = []
   const errors = []
@@ -78,13 +85,13 @@ test('one disposed main session does not cancel another main session taskbar rem
   const h = rig(), a = new AbortController(), b = new AbortController()
   const first = h.notifier.notify({ signal: a.signal })
   const second = h.notifier.notify({ signal: b.signal })
-  h.child.stdin.read()
+  drain(h.child.stdin)
   a.abort()
   await first
-  assert.equal(h.child.stdin.read(), null)
+  assert.equal(drain(h.child.stdin), null)
   b.abort()
   await second
-  assert.deepEqual(JSON.parse(h.child.stdin.read()), { type: 'stop' })
+  assert.deepEqual(JSON.parse(drain(h.child.stdin)), { type: 'stop' })
   h.child.emit('close', 0)
 })
 
@@ -156,7 +163,7 @@ test('concurrent taskbar notifications share a single async helper download and 
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(ensureCalls, 1)
   assert.equal(calls.length, 1)
-  const sent = calls[0].child.stdin.read().toString('utf8').trim().split('\n').map(line => JSON.parse(line))
+  const sent = drain(calls[0].child.stdin).toString('utf8').trim().split('\n').map(line => JSON.parse(line))
   assert.deepEqual(sent, [
     { hostPid: process.pid, windowTitle: 'DSH', count: 1, maxMinutes: 120 },
     { type: 'set', count: 2 },
