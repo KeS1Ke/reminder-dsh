@@ -9,7 +9,7 @@ DeepSeek Harness 的 Windows 提醒插件。完成和审批通知以会话标题
 ## What's new in 0.2.6
 
 - The main package, the `@kesike/reminder-dsh-win32-x64` helper subpackage, and the native helper are version-aligned at 0.2.6.
-- Helper delivery is documented as it actually works: a SHA-256-verified download from the matching GitHub Release (an `optionalDependencies` subpackage route is prepared in this repo and will be enabled once that subpackage is published to npm) (see [How the native helper is obtained](#how-the-native-helper-is-obtained)).
+- Helper delivery uses the `@kesike/reminder-dsh-win32-x64` optional subpackage on Windows x64, with a SHA-256-verified download from the matching GitHub Release as fallback (see [How the native helper is obtained](#how-the-native-helper-is-obtained)).
 - Toast activation routes (reply, approval decision, open-session) carry an instance identifier, so a click is only honoured by the backend instance that sent the toast. Running several enabled backends/profiles for the same Windows user is still not fully supported; see [Multiple backends or profiles](#multiple-backends-or-profiles).
 - Uninstall leftovers (per-user registry keys, Start menu shortcuts, cache and custom-sound folders) and how to remove them manually are documented under [Profile configuration and removal](#profile-configuration-and-removal).
 
@@ -30,7 +30,7 @@ Restart DSH Desktop after installation or an update. For DSH Web, use the profil
 Notifications and the badge are shown by a small native Rust helper, `dsh-reminder-helper.exe` (Windows x64 only). It reaches your machine through one of these routes, in the order the plugin looks for it:
 
 1. **`DSH_REMINDER_HELPER_PATH`** — if you set this environment variable, that binary is used as-is. Only point it at a build you trust; the plugin does not verify a binary you supply this way.
-2. **The `@kesike/reminder-dsh-win32-x64` subpackage** — if that package is present in `node_modules` (for example installed manually), the plugin uses the helper inside it. It is not yet declared under `optionalDependencies`, because the subpackage has not been published to npm; declaring an unpublished optional dependency would break `npm ci`. Once it is published, the main package will declare it at the same version so npm installs it automatically only on `win32`/`x64`.
+2. **The `@kesike/reminder-dsh-win32-x64` optional subpackage** — declared under `optionalDependencies` at the same version (`0.2.6`) with `os: ["win32"]` and `cpu: ["x64"]`, so npm installs it automatically only on Windows x64 and skips it on other platforms.
 3. **A download by `postinstall`** — if no helper is found at install time, the `postinstall` script downloads `dsh-reminder-helper-win32-x64.exe` and its `dsh-reminder-helper-win32-x64.exe.sha256` checksum file from the GitHub Release tagged `v<package version>` of `KeS1Ke/reminder-dsh`, verifies the SHA-256 digest, and only then writes the binary into the package's `bin/` folder. If the download fails at install time (for example, you are offline), installation still succeeds with a warning and the download is retried when the first reminder is sent; if the package folder is not writable at that point, the verified binary is cached under `%LOCALAPPDATA%\kesike-reminder-dsh\bin\<version>\` instead.
 4. **A local build** — a helper built from `native/Cargo.toml` at `native/target/release/dsh-reminder-helper.exe` (source checkouts), as described below.
 
