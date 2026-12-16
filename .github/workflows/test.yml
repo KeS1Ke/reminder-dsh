@@ -7,7 +7,7 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
-        node: [24]
+        node: [24, 26]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -25,20 +25,30 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          cargo test --manifest-path native/Cargo.toml
-          cargo build --release --manifest-path native/Cargo.toml
+          cargo test --locked --manifest-path native/Cargo.toml
+          cargo build --release --locked --manifest-path native/Cargo.toml
           New-Item -ItemType Directory -Force packages/helper-win32-x64/bin | Out-Null
           Copy-Item native/target/release/dsh-reminder-helper.exe packages/helper-win32-x64/bin/dsh-reminder-helper.exe -Force
       - run: npm ci --ignore-scripts
       - run: npm test
       - run: npm run test:settings-ui
         if: runner.os == 'Linux'
-      - run: npm pack --dry-run
-      - name: Check optional win32-x64 package
+      - name: Verify release package tarballs (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          npm pack --dry-run --json > pack-main.json
+          node .github/scripts/check-release-packages.mjs --main pack-main.json
+          rm -f pack-main.json
+      - name: Verify release package tarballs (Windows)
         if: runner.os == 'Windows'
-        run: npm pack --dry-run ./packages/helper-win32-x64
+        shell: pwsh
+        run: |
+          npm pack --dry-run --json | Set-Content -Encoding utf8 pack-main.json
+          npm pack --dry-run --json ./packages/helper-win32-x64 | Set-Content -Encoding utf8 pack-helper.json
+          node .github/scripts/check-release-packages.mjs --main pack-main.json --helper pack-helper.json
+          Remove-Item -Force pack-main.json, pack-helper.json -ErrorAction SilentlyContinue
       - name: Upload Windows native helper artifact
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.node == 24
         uses: actions/upload-artifact@v4
         with:
           name: dsh-reminder-helper-win32-x64

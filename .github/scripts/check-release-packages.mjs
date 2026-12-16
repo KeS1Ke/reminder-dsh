@@ -16,7 +16,9 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const args = process.argv.slice(2)
 const option = name => {
   const index = args.indexOf(name)
-  return index >= 0 ? args[index + 1] : undefined
+  if (index < 0) return undefined
+  const value = args[index + 1]
+  return value && !value.startsWith('--') ? value : undefined
 }
 
 const failures = []
@@ -91,7 +93,16 @@ for (const entry of ['bin', 'LICENSE', 'README.md']) {
 
 const packFiles = path => {
   const parsed = readJson(path)
-  const entry = Array.isArray(parsed) ? parsed[0] : parsed
+  // Support npm <12 array output (`[{ files }]`), single object (`{ files }`),
+  // and npm 12+ keyed map output (`{ "<pkg>": { files } }`).
+  let entry
+  if (Array.isArray(parsed)) {
+    entry = parsed[0]
+  } else if (parsed && Array.isArray(parsed.files)) {
+    entry = parsed
+  } else if (parsed && typeof parsed === 'object') {
+    entry = Object.values(parsed).find(v => v && Array.isArray(v.files))
+  }
   check(entry && Array.isArray(entry.files), `${path} is not npm pack --json output`)
   return new Set((entry?.files ?? []).map(file => file.path.replaceAll('\\', '/')))
 }
@@ -129,10 +140,17 @@ if (mainPack) {
 const helperPack = option('--helper')
 if (helperPack) {
   const files = packFiles(helperPack)
-  for (const required of ['package.json', 'README.md', 'LICENSE', 'bin/dsh-reminder-helper.exe']) {
+  const expectedHelperFiles = new Set(['package.json', 'README.md', 'LICENSE', 'bin/dsh-reminder-helper.exe'])
+  for (const required of expectedHelperFiles) {
     check(
       files.has(required),
       `helper tarball is missing ${required} (build native/Cargo.toml and copy the release binary into packages/helper-win32-x64/bin/ before packing or publishing)`,
+    )
+  }
+  for (const actual of files) {
+    check(
+      expectedHelperFiles.has(actual),
+      `helper tarball contains unexpected file: ${actual}`,
     )
   }
 }
