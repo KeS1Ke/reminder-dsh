@@ -16,34 +16,29 @@ export function createToastReplies({
   const routes = new Map()
   let disposed = false
 
-  function add(route, signal, suffix, peers) {
+  function add(route, signal, suffix, peers, group = new Set()) {
     const token = randomBytes(16).toString('hex')
-    // Callers can replace entry.release; the timer and abort path must see that replacement.
     const entry = {
-      ...route,
+      ...route, group, token,
       argument: `${instanceId ? `${instanceId}:` : ''}${token}${suffix}`,
       release() {
         signal?.removeEventListener('abort', onAbort)
         clearTimeout(timer)
         routes.delete(token)
         peers?.delete(entry)
+        group.delete(entry)
       },
     }
     function onAbort() { entry.release() }
     const timer = setTimeout(() => entry.release(), lifetimeMs).unref()
     routes.set(token, entry)
     peers?.add(entry)
+    group.add(entry)
     signal?.addEventListener('abort', onAbort, { once: true })
-    // Bound retained routes: evict open routes first, then one-shot
-    // replies, and decision pairs only as a pair (never tear allow/reject).
+    // Evict a whole notification, never the open action of the toast being built.
     while (routes.size > maxRoutes) {
-      const entries = [...routes.values()].filter(e => e !== entry)
-      if (!entries.length) break
-      const victim = entries.find(e => e.onOpen)
-        ?? entries.find(e => !e.peers?.size)
-        ?? entries[0]
-      if (victim.peers?.size) for (const peer of [...victim.peers]) peer.release()
-      else victim.release()
+      const oldest = routes.values().next().value
+      for (const member of [...oldest.group]) member.release()
     }
     return entry
   }
@@ -59,12 +54,9 @@ export function createToastReplies({
 
   function touch(route) {
     // Refresh LRU position for repeatable routes.
-    for (const [token, entry] of routes) {
-      if (entry === route) {
-        routes.delete(token)
-        routes.set(token, entry)
-        return
-      }
+    for (const entry of route.group) {
+      routes.delete(entry.token)
+      routes.set(entry.token, entry)
     }
   }
 
@@ -98,9 +90,9 @@ export function createToastReplies({
     const decisionMatch = decisionPattern.exec(argument)
     if (decisionMatch) {
       const route = lookup(decisionMatch)
-      if (!route?.onReply) return rejected
-      const decision = route.onReply
-      route.onReply = undefined
+      if (!route?.onDecision) return rejected
+      const decision = route.onDecision
+      route.onDecision = undefined
       for (const peer of [...route.peers ?? []]) if (peer !== route) peer.release()
       const outcome = runSync(decision)
       route.delivery = outcome.delivery
@@ -125,20 +117,20 @@ export function createToastReplies({
   }
 
   return {
-    register(onReply, signal) {
+    register(onReply, signal, group) {
       if (disposed || signal?.aborted) return
-      return add({ onReply }, signal, '')
+      return add({ onReply }, signal, '', undefined, group)
     },
     /** Approval buttons: deciding through one route releases the other. */
-    registerDecisionPair(handlers, signal) {
+    registerDecisionPair(handlers, signal, group = new Set()) {
       if (disposed || signal?.aborted) return undefined
       const peers = new Set()
-      return handlers.map(handler => add({ onReply: handler, peers }, signal, '', peers))
+      return handlers.map(handler => add({ onDecision: handler, peers }, signal, '', peers, group))
     },
     /** Body-click route: navigation repeats on every activation, unlike a one-shot reply. */
-    registerOpen(onOpen, signal) {
+    registerOpen(onOpen, signal, group) {
       if (disposed || signal?.aborted) return
-      return add({ onOpen }, signal, ':open')
+      return add({ onOpen }, signal, ':open', undefined, group)
     },
     accept,
     async dispatch(argument, input) {

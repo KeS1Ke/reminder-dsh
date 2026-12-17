@@ -138,12 +138,9 @@ pub fn show_toast_payload(
     let toast = ToastNotification::CreateToastNotification(&doc)
         .map_err(|e| format!("CreateToastNotification failed: {e}"))?;
     let desktop = get_desktop_path();
-    // Identity registration is best-effort: a registry/shortcut failure must
-    // not suppress the notification itself. Windows may still show the
-    // toast under the AUMID (or a previous registration); log and continue.
-    if let Err(err) = register_toast_identity(&app_id, &assets_dir, desktop.as_deref()) {
-        eprintln!("Toast identity registration failed (continuing to show): {err}");
-    }
+    // An interactive toast without its activator is not a successful submission.
+    register_toast_identity(&app_id, &assets_dir, desktop.as_deref())
+        .map_err(|err| format!("Toast identity registration failed: {err}"))?;
     let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(&app_id))
         .map_err(|e| format!("CreateToastNotifierWithId failed: {e}"))?;
     notifier

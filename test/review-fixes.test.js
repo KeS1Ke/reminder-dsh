@@ -85,6 +85,17 @@ test('a show that never answers times out, kills the host, and the next toast re
   notifier.dispose()
 })
 
+test('disabling summaries redacts a prepared toast waiting for the host', async t => {
+  const fake = fakeHost()
+  const notifier = createWindowsToast(config, fake.launch)
+  t.after(() => notifier.dispose())
+  const controller = new AbortController()
+  const pending = notifier.notify({ message: 'private', summarySignal: controller.signal })
+  controller.abort()
+  await pending
+  assert.equal(fake.hosts[0].payloads[0].message, '')
+})
+
 test('approvals jump ahead of queued completions', async () => {
   let releaseFirst
   const gate = new Promise(resolve => { releaseFirst = resolve })
@@ -152,14 +163,14 @@ test('an approval show failure retries once on the next identity; sound fallback
   notifier2.dispose()
 })
 
-test('reply-keys arming expires on its own while the reply route stays usable', async () => {
+test('delayed native Send works without keyboard interception', async () => {
   const fake = fakeHost()
   const received = []
-  const notifier = createWindowsToast(config, fake.launch, undefined, { armedTtlMs: 20 })
+  const notifier = createWindowsToast(config, fake.launch)
   await notifier.notify({ onReply: text => received.push(text) })
   await sleep(60)
   const disarms = fake.hosts[0].commands.filter(c => c.type === 'reply-keys' && c.armed === false)
-  assert.equal(disarms.length, 1)
+  assert.equal(disarms.length, 0)
   fake.hosts[0].stdout.write(JSON.stringify({
     type: 'activate', id: 9, argument: fake.hosts[0].payloads[0].reply, input: { reply: '还在' },
   }) + '\n')
@@ -388,8 +399,9 @@ test('debug helper candidates need an explicit opt-in and downloads can be skipp
   const isDebug = p => p.includes(join('target', 'debug')) && !p.endsWith('.sha256')
   const base = {
     platform: 'win32', arch: 'x64',
-    resolvePkg: () => { throw new Error('not installed') },
+    resolvePkg: () => { throw Object.assign(new Error('not installed'), { code: 'MODULE_NOT_FOUND' }) },
     exists: isDebug,
+    readVersion: getPackageVersion,
   }
   assert.equal(resolveHelperBinary({ ...base, env: {} }), undefined)
   assert.match(
@@ -399,7 +411,7 @@ test('debug helper candidates need an explicit opt-in and downloads can be skipp
   await assert.rejects(() => ensureHelperBinary({
     platform: 'win32', arch: 'x64',
     env: { REMINDER_DSH_SKIP_HELPER_DOWNLOAD: '1' },
-    resolvePkg: () => { throw new Error('not installed') },
+    resolvePkg: () => { throw Object.assign(new Error('not installed'), { code: 'MODULE_NOT_FOUND' }) },
     exists: () => false,
   }), /REMINDER_DSH_SKIP_HELPER_DOWNLOAD/)
 })
@@ -577,4 +589,27 @@ test('a stored empty title does not block saving other settings', async () => {
   save.props.onClick()
   await flush()
   assert.deepEqual(savedOps, [[{ op: 'set', path: ['popup', 'durationSeconds'], value: 20 }]])
+})
+
+test('newest completion keeps both actions under route pressure', async t => {
+  const fake = fakeHost()
+  const notifier = createWindowsToast(config, fake.launch)
+  t.after(() => notifier.dispose())
+  for (let i = 0; i < 257; ++i) await notifier.notify({ onOpen() {}, onReply() {} })
+  const host = fake.hosts[0]
+  for (const index of [0, 256]) {
+    const item = host.payloads[index]
+    for (const argument of [item.open, item.reply]) {
+      host.stdout.write(JSON.stringify({ type: 'activate', id: index, argument, input: { reply: 'test' } }) + '\n')
+    }
+  }
+  await flush()
+  assert.deepEqual(host.acks.map(x => x.ok), [false, false, true, true])
+})
+
+test('resolver skips stale candidates and rejects an incompatible override', () => {
+  const base = { platform: 'win32', arch: 'x64', env: {}, version: '0.2.7',
+    exists: p => p.endsWith('.exe'), readVersion: () => '0.2.6' }
+  assert.equal(resolveHelperBinary(base), undefined)
+  assert.throws(() => resolveHelperBinary({ ...base, env: { DSH_REMINDER_HELPER_PATH: 'old.exe' } }), /版本/)
 })

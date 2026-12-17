@@ -6,6 +6,13 @@ DeepSeek Harness 的 Windows 提醒插件。完成和审批通知以会话标题
 
 [简体中文安装与使用说明](https://github.com/KeS1Ke/reminder-dsh/blob/main/README.zh-CN.md) · [npm package](https://www.npmjs.com/package/@kesike/reminder-dsh)
 
+## What's new in 0.2.7
+
+- Pending DSH questions now trigger an immediate Windows notification with the first question and a count for batches. Click to answer in the original session. Question text may appear on the lock screen.
+- Use the native Send button to reply. The plugin no longer intercepts keyboard input. Fixes cover Unicode paths, burst badge updates, helper version selection and retrying failed session opens.
+- Only the latest waiting completion per session is kept. The queue holds up to 64 waiting completions, drops the oldest on overflow and expires entries after ten minutes. Questions and approvals bypass this queue. Turning off summaries hides prepared text on unsent completions.
+- The Windows x64 helper is installed automatically at version 0.2.7.
+
 ## What's new in 0.2.6
 
 - The main package, the `@kesike/reminder-dsh-win32-x64` helper subpackage, and the native helper are version-aligned at 0.2.6.
@@ -29,10 +36,9 @@ Restart DSH Desktop after installation or an update. For DSH Web, use the profil
 
 Notifications and the badge are shown by a small native Rust helper, `dsh-reminder-helper.exe` (Windows x64 only). It reaches your machine through one of these routes, in the order the plugin looks for it:
 
-1. **`DSH_REMINDER_HELPER_PATH`** — if you set this environment variable, that binary is used as-is. Only point it at a build you trust; the plugin does not verify a binary you supply this way.
-2. **The `@kesike/reminder-dsh-win32-x64` optional subpackage** — declared under `optionalDependencies` at the same version (`0.2.6`) with `os: ["win32"]` and `cpu: ["x64"]`, so npm installs it automatically only on Windows x64 and skips it on other platforms.
+1. **`DSH_REMINDER_HELPER_PATH`** selects a trusted build. Version 0.2.7 verifies the version and any adjacent SHA-256 file and rejects an invalid override. Without one, a source checkout prioritizes `native/target/release/dsh-reminder-helper.exe`. Mismatched versions are skipped.
+2. **The `@kesike/reminder-dsh-win32-x64` optional subpackage** — declared under `optionalDependencies` at the same version (`0.2.7`) with `os: ["win32"]` and `cpu: ["x64"]`, so npm installs it automatically only on Windows x64 and skips it on other platforms.
 3. **A download by `postinstall`** — if no helper is found at install time, the `postinstall` script downloads `dsh-reminder-helper-win32-x64.exe` and its `dsh-reminder-helper-win32-x64.exe.sha256` checksum file from the GitHub Release tagged `v<package version>` of `KeS1Ke/reminder-dsh`, verifies the SHA-256 digest, and only then writes the binary into the package's `bin/` folder. If the download fails at install time (for example, you are offline), installation still succeeds with a warning and the download is retried when the first reminder is sent; if the package folder is not writable at that point, the verified binary is cached under `%LOCALAPPDATA%\kesike-reminder-dsh\bin\<version>\` instead.
-4. **A local build** — a helper built from `native/Cargo.toml` at `native/target/release/dsh-reminder-helper.exe` (source checkouts), as described below.
 
 **Opting out of the download.** Set `REMINDER_DSH_SKIP_HELPER_DOWNLOAD=1` in the environment of the install command to disable the automatic helper download:
 
@@ -45,7 +51,7 @@ With the download disabled, a helper must come from the optional subpackage, `DS
 
 **Residual supply-chain risk, stated plainly.** The SHA-256 check proves the downloaded binary matches the checksum file published in the same GitHub Release; it protects against a corrupted or truncated download and against a mismatched asset, but the checksum comes from the same release, so it does not protect against a compromised GitHub account or release. The helper executable is **not Authenticode code-signed**: Windows cannot show a verified publisher for it, and SmartScreen or antivirus software may warn about it. If that is not acceptable, disable the download as above, build the helper from source, and point `DSH_REMINDER_HELPER_PATH` at your build.
 
-**GitHub source installs.** Installing with `github:KeS1Ke/reminder-dsh` in place of the npm package name gives you the source tree, which does not contain a prebuilt helper. The same `postinstall` download then applies, using the version in the source `package.json` to pick the release tag, so it needs network access and a published release asset for that version. To avoid the download, build the helper on Windows x64 with `cargo build --release --manifest-path native/Cargo.toml` (the runtime then finds `native/target/release/dsh-reminder-helper.exe`), or set `DSH_REMINDER_HELPER_PATH` to your compiled binary.
+**GitHub source installs.** Installing with `github:KeS1Ke/reminder-dsh` in place of the npm package name gives you the source tree, which does not contain a prebuilt helper. If the optional helper package is unavailable, the `postinstall` download applies, using the version in the source `package.json` to pick the release tag, so it needs network access and a published release asset for that version. To avoid the download, build the helper on Windows x64 with `cargo build --release --manifest-path native/Cargo.toml` (the runtime then finds `native/target/release/dsh-reminder-helper.exe`), or set `DSH_REMINDER_HELPER_PATH` to your compiled binary.
 
 ### Non-Windows backends
 
@@ -57,7 +63,7 @@ Open **Settings → Notifications** in DSH.
 
 | Setting | Default | What it controls |
 | --- | --- | --- |
-| Windows system notifications | On | Native completion and approval toasts |
+| Windows system notifications | On | Native completion, question and approval toasts |
 | Show task summary in notifications | On | A short AI summary of the final answer in completion toasts; off shows only the session title and skips the summary model call |
 | Notification sound | On | A one-second ding with each toast, or a wav / mp3 upload of up to 5 seconds; off leaves notification sound to Windows and its own settings |
 | Notification interval | 10 seconds | Minimum time between completion toast submissions, from 1 to 300 seconds; approval toasts are not delayed by this interval |
@@ -71,7 +77,7 @@ All fields on the page — switches, the interval, the window title, and the adv
 - **Completion.** A toast follows a successful main-session turn once the session becomes idle. Concurrent completions are queued in order. Subagents, cancelled or failed turns, and restored history are excluded. The session title identifies the conversation, with a configured fallback when no title is available.
 - **Several toasts at once.** The plugin rotates through five of its own notification identities (`KeS1Ke.DSH` through `KeS1Ke.DSH.5`) so Windows stacks a new banner above a banner that is still visible, instead of replacing it. Once all five identities are in use, a further toast reuses an identity and may replace that identity's older banner. Registering these identities writes per-user registry keys and, when DSH Desktop is found, per-user Start menu shortcuts; see the removal section for exactly what is created. A custom sound is stored in `%LOCALAPPDATA%\KeS1Ke\reminder-dsh\`, not in a Windows system sound folder.
 - **AI summary.** The plugin makes an auxiliary request through the session's configured model and asks for a short Chinese summary of its final text reply, so the final reply is sent to that model provider and the request can add model usage. If the summary fails or times out (15 seconds by default, configurable from 1 to 60 seconds in the advanced settings), the toast falls back to a labeled excerpt of the final reply instead of waiting longer. Disable summaries to skip this request.
-- **Quick reply.** Send one reply per completion toast back to its original session within 24 hours while the original session and backend are available.
+- **Quick reply.** Send one reply per completion toast back to its original session for up to 24 hours while the original session and backend are available. When the 256-route limit is reached, all actions of the least recently used notification expire together.
 - **Approval.** The toast shows the requesting tool and the approval reason. **Allow** grants the current request once and **Reject** declines it. The toast and the in-session card share the same pending approval.
 - **Privacy on the lock screen.** Toast text is ordinary Windows notification content: the session title, the AI summary or excerpt, and for approvals the tool name and reason (which can contain file paths or command details) may be visible in banners, in Notification Center, and on the lock screen, depending on your Windows notification settings. If that is a concern, hide notification content on the lock screen or turn off notifications for the app in **Windows Settings → System → Notifications**, and consider disabling summaries.
 - **Taskbar badge.** Completed turns increase the count while the target window is in the background. Bringing it to the foreground clears the count. Counts above 99 appear as `99+`. For DSH Web, leave the DSH tab selected in its browser window.
@@ -86,14 +92,7 @@ Windows manages banners and Notification Center. The plugin uses per-user notifi
 
 ## Multiple backends or profiles
 
-Enable this plugin in **only one** backend/profile per Windows user account — for example, in the Desktop profile or in one Web profile, not both. If several enabled instances run at the same time for the same Windows user:
-
-- the same or parallel sessions can produce duplicate toasts, one per instance;
-- the instances share the five notification identities, the COM activator registration, the registry keys, and the Start menu shortcuts, so banner stacking and Notification Center grouping are shared rather than per-instance;
-- taskbar badge counts contend: each instance sets and clears the badge on the same target window, so the visible count is whichever instance wrote last;
-- click, reply, and approval routing would be ambiguous, because Windows delivers an activation to one registered activator, not necessarily to the instance that sent the toast.
-
-As a mitigation, activation routes now carry an instance identifier, and a route is only honoured by the instance that created it; another instance will not reply to, approve, or open a session for a toast it did not send. That prevents acting on the wrong backend, but it does not deduplicate notifications, isolate the shared identities or badge, or make old toasts from a previous version or a stopped instance work — those interactions can simply fail. The residual risk remains, so if you must run several backends, leave notifications and the badge enabled in one profile and turn them off in the others.
+Use one notification backend per Windows user when possible. Each instance derives notification identities and a COM activator from the installation, working directory and DSH environment. Identical environments can collide. Set a distinct, stable `REMINDER_DSH_INSTANCE_ID` per backend if needed. Separate instances can still show duplicates, share sounds or compete for the same taskbar badge. Old notification actions expire when their backend exits.
 
 ## Profile configuration and removal
 
@@ -104,7 +103,7 @@ To remove this plugin, run `dsh plugin --profile desktop remove @kesike/reminder
 Uninstalling does **not** automatically remove the per-user items the plugin registered with Windows. If no other profile or instance still uses the plugin, you can delete them manually:
 
 - **Registry:** the keys `HKCU\Software\Classes\AppUserModelId\KeS1Ke.DSH[.2-.5]`, plus per-instance variants with an `.I<16hex>` suffix (e.g. `KeS1Ke.DSH.2.I0123456789abcdef`) — the JS host always derives a per-instance identity, so the suffixed keys are the ones actually created at runtime (display name, icon, activator, and shortcut target values).
-- **Start menu shortcuts:** the folder `%APPDATA%\Microsoft\Windows\Start Menu\Programs\DeepSeek Harness Notifications\`, containing up to five shortcuts per instance (`DeepSeek Harness (<8hex>).lnk`, `DeepSeek Harness 2 (<8hex>).lnk`, …). These are only created when DSH Desktop is detected.
+- **Start menu shortcuts:** Under `%APPDATA%\Microsoft\Windows\Start Menu\Programs\DeepSeek Harness Notifications\`, each notification identity has its own subfolder containing `DeepSeek Harness.lnk`. This keeps instance and stack numbers out of the Windows banner. Created only when DSH Desktop is detected.
 
 The helper can remove the registry keys and shortcuts itself — `--cleanup --all` enumerates every per-instance identity (recommended, since the derived instance id is not knowable by hand); plain `--cleanup` removes only the legacy keys, or the instance named by `REMINDER_DSH_INSTANCE_ID` (normalized exactly like the JS host):
 - **Helper cache:** `%LOCALAPPDATA%\kesike-reminder-dsh\`, which holds downloaded helper binaries under `bin\<version>\`.
@@ -133,6 +132,6 @@ Use `npm run test:popup` for a sample Windows toast and `npm run test:taskbar --
 
 The settings UI browser test bundles React and `react-dom/client` in memory with esbuild (a devDependency used only by that test, not at runtime) because React 19 no longer ships UMD builds.
 
-CI currently runs the Node test suite on Ubuntu and Windows with Node 24, builds and tests the Rust helper on a Windows runner, and dry-run packs both npm tarballs. A stricter release check (`.github/scripts/check-release-packages.mjs`: exact version alignment across the main package, helper subpackage, Cargo crate and lockfile, no `bin/` in the main tarball, helper tarball limited to the binary plus docs/license) plus a Node 26 matrix entry are prepared but not yet wired into the workflow. For a release, keep the main package, the helper subpackage, and the native crate at the same version; publish both npm packages at that version and attach `dsh-reminder-helper-win32-x64.exe` plus its `.sha256` checksum file to the matching `v<version>` GitHub Release, since the `postinstall` fallback downloads exactly those assets. `publishConfig` targets `https://registry.npmjs.org/`.
+[CI](.github/workflows/test.yml) runs Node 24 and 26 on Ubuntu and Windows, browser tests on Linux, native tests and builds on Windows, and package checks. Before releasing, publish the matching helper subpackage, restore its exact optional dependency and refresh the lockfile. Tag checks reject a missing dependency. Attach the matching `dsh-reminder-helper-win32-x64.exe` and `.sha256` files to the GitHub Release.
 
 Source and icon licensing are available in the [repository](https://github.com/KeS1Ke/reminder-dsh). The plugin is distributed under [MIT](https://github.com/KeS1Ke/reminder-dsh/blob/main/LICENSE).

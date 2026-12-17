@@ -25,10 +25,10 @@ export function excerpt(text, limit) {
 
 /** Keep head and tail of long text, marking the elided middle. */
 export function truncateMiddle(text, headChars, tailChars = headChars) {
-  const clean = sanitizeText(text)
-  if (clean.length <= headChars + tailChars) return clean
-  return truncateText(clean, headChars) + '\n[中间内容已截断]\n'
-    + truncateText(sanitizeText(clean.slice(-tailChars)), tailChars)
+  const chars = Array.from(sanitizeText(text))
+  if (chars.length <= headChars + tailChars) return chars.join('')
+  return chars.slice(0, headChars).join('') + '\n[中间内容已截断]\n'
+    + chars.slice(chars.length - tailChars).join('')
 }
 
 /** Collapse line breaks so the character budget also bounds the rendered line count. */

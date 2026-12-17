@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -91,6 +92,22 @@ export function verifyExistingHelper(candidate, {
   }
 }
 
+// Probe each file revision once, including binaries left over from older installs.
+const versions = new Map()
+function readHelperVersion(path) {
+  const info = statSync(path, { bigint: true })
+  const key = [info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':')
+  const cached = versions.get(path)
+  if (cached?.key === key) return cached.version
+  const output = execFileSync(path, ['--version'], {
+    windowsHide: true, timeout: 3000, maxBuffer: 4096, encoding: 'utf8',
+    env: { SystemRoot: process.env.SystemRoot, windir: process.env.windir },
+  })
+  const version = /^dsh-reminder-helper (\S+)$/.exec(output.trim())?.[1]
+  versions.set(path, { key, version })
+  return version
+}
+
 export function resolveHelperBinary({
   env = process.env,
   platform = process.platform,
@@ -99,6 +116,7 @@ export function resolveHelperBinary({
   version = getPackageVersion(),
   resolvePkg = id => require.resolve(id),
   verifyExisting = verifyExistingHelper,
+  readVersion = readHelperVersion,
 } = {}) {
   const override = env?.DSH_REMINDER_HELPER_PATH?.trim()
   if (override) {
@@ -107,32 +125,39 @@ export function resolveHelperBinary({
     if (exists(override) && !verifyExisting(override, { exists })) {
       throw new Error(`DSH_REMINDER_HELPER_PATH 指向的辅助程序未通过 SHA-256 复验：${override}`)
     }
+    if (platform === 'win32' && (!exists(override) || readVersion(override) !== version)) {
+      throw new Error(`DSH_REMINDER_HELPER_PATH 指定的辅助程序不存在或版本不匹配，需要 ${version}。`)
+    }
     return override
   }
   if (platform !== 'win32' || arch !== 'x64') {
     return undefined
   }
 
+  const candidates = [join(repoRoot, 'native', 'target', 'release', HELPER_BINARY_NAME)]
   try {
     const optionalPkgJson = resolvePkg('@kesike/reminder-dsh-win32-x64/package.json')
-    const candidate = join(dirname(optionalPkgJson), 'bin', HELPER_BINARY_NAME)
-    if (exists(candidate) && verifyExisting(candidate, { exists })) return candidate
-  } catch {}
-
-  const candidates = [
+    candidates.push(join(dirname(optionalPkgJson), 'bin', HELPER_BINARY_NAME))
+  } catch (error) {
+    if (error.code !== 'MODULE_NOT_FOUND' && error.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error
+  }
+  candidates.push(
     join(repoRoot, 'packages', 'helper-win32-x64', 'bin', HELPER_BINARY_NAME),
     getLocalPackageHelperPath(),
     getCachedHelperPath({ version, env }),
-    join(repoRoot, 'native', 'target', 'release', HELPER_BINARY_NAME),
-  ]
-  // A debug build is a developer artifact, never a silent fallback.
+  )
   if (env?.DSH_REMINDER_ALLOW_DEBUG_HELPER === '1') {
     candidates.push(join(repoRoot, 'native', 'target', 'debug', HELPER_BINARY_NAME))
   }
   for (const candidate of candidates) {
     // A candidate that fails re-verification is skipped so ensureHelperBinary
     // re-downloads a known-good copy instead of running a tampered binary.
-    if (exists(candidate) && verifyExisting(candidate, { exists })) return candidate
+    if (!exists(candidate) || !verifyExisting(candidate, { exists })) continue
+    try {
+      if (readVersion(candidate) === version) return candidate
+    } catch (error) {
+      process.emitWarning(`无法检查辅助程序版本 ${candidate} (${error.code ?? error.status})`)
+    }
   }
   return undefined
 }
@@ -258,5 +283,9 @@ export async function ensureHelperBinary(options = {}) {
     inflightDownload = undefined
   })
 
-  return inflightDownload
+  const path = await inflightDownload
+  if ((options.readVersion ?? readHelperVersion)(path) !== (options.version ?? getPackageVersion())) {
+    throw new Error('下载的辅助程序版本不匹配。')
+  }
+  return path
 }

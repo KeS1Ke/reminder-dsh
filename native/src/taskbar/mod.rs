@@ -61,12 +61,50 @@ pub fn run_validate_taskbar() -> Result<(), String> {
 }
 
 #[cfg(windows)]
+fn read_start<R: std::io::Read>(
+    source: R,
+) -> Result<(crate::protocol::BadgeStart, std::io::BufReader<R>), String> {
+    let mut reader = std::io::BufReader::new(source);
+    let line =
+        match crate::protocol::read_line_capped(&mut reader, crate::protocol::MAX_STDIN_LINE_BYTES)
+        {
+            Ok(Some(Ok(line))) => line,
+            Ok(Some(Err(()))) => {
+                return Err("Initial badge payload exceeds the size limit".to_string())
+            }
+            Ok(None) => return Err("Missing initial badge payload".to_string()),
+            Err(e) => return Err(format!("Failed to read initial payload: {e}")),
+        };
+    let payload =
+        serde_json::from_str(line.trim()).map_err(|e| format!("Invalid badge payload: {e}"))?;
+    Ok((payload, reader))
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn startup_keeps_prefetched_badge_commands() {
+    use crate::protocol::{read_line_capped, MAX_STDIN_LINE_BYTES};
+    let data = b"{\"hostPid\":1,\"count\":1,\"maxMinutes\":1}\n{\"type\":\"set\",\"count\":2}\n{\"type\":\"stop\"}\n";
+    let (start, mut reader) = read_start(&data[..]).unwrap();
+    assert_eq!(start.count, 1);
+    for expected in [r#"{"type":"set","count":2}"#, r#"{"type":"stop"}"#] {
+        assert_eq!(
+            read_line_capped(&mut reader, MAX_STDIN_LINE_BYTES)
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            expected
+        );
+    }
+}
+
+#[cfg(windows)]
 pub fn run_taskbar_badge() -> Result<(), String> {
-    use std::io::{self, BufReader};
+    use std::io;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    use crate::protocol::{read_line_capped, BadgeControl, BadgeStart, MAX_STDIN_LINE_BYTES};
+    use crate::protocol::{read_line_capped, BadgeControl, MAX_STDIN_LINE_BYTES};
     use crate::taskbar::icon::GdiplusGuard;
     use crate::taskbar::matcher::split_foreground_target;
     use crate::taskbar::overlay::{BadgeOverlayState, TaskbarListHandle};
@@ -80,17 +118,7 @@ pub fn run_taskbar_badge() -> Result<(), String> {
     let list = TaskbarListHandle::create_and_init()?;
 
     let (line_tx, line_rx) = mpsc::channel::<DrainEvent>();
-    let stdin = io::stdin();
-    let mut stdin_reader = BufReader::new(stdin.lock());
-    let first_line = match read_line_capped(&mut stdin_reader, MAX_STDIN_LINE_BYTES) {
-        Ok(Some(Ok(line))) => line,
-        Ok(Some(Err(()))) => return Err("Initial badge payload exceeds the size limit".to_string()),
-        Ok(None) => return Err("Missing initial badge payload".to_string()),
-        Err(e) => return Err(format!("Failed to read initial payload: {e}")),
-    };
-    let payload: BadgeStart = serde_json::from_str(first_line.trim())
-        .map_err(|e| format!("Invalid badge payload: {e}"))?;
-
+    let (payload, stdin_reader) = read_start(io::stdin())?;
     let mut count = payload.count;
     if !(1..=999).contains(&count) {
         return Err("Invalid badge count".to_string());
@@ -101,10 +129,9 @@ pub fn run_taskbar_badge() -> Result<(), String> {
 
     // Spawn the non-blocking control reader before collecting owner PIDs so updates arriving during
     // startup are queued and drained before the first paint.
-    drop(stdin_reader);
     let _reader_thread = std::thread::spawn(move || {
-        let stdin = io::stdin();
-        let mut reader = BufReader::new(stdin.lock());
+        // Keep any set/stop commands already buffered alongside the first line.
+        let mut reader = stdin_reader;
         loop {
             match read_line_capped(&mut reader, MAX_STDIN_LINE_BYTES) {
                 Ok(Some(Ok(text))) => {

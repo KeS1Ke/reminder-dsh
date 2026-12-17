@@ -13,7 +13,7 @@ import { createToastReplies } from '../src/modules/popup/reply.js'
 import {
   downloadHelperBinary,
   ensureHelperBinary,
-  getHelperAssetUrls,
+  getHelperAssetUrls, getPackageVersion,
   parseSha256,
   resolveHelperBinary,
   verifySha256,
@@ -208,14 +208,13 @@ test('toast body activation routes every click to the captured session', async t
   assert.equal(await replies.dispatch(route.argument), false)
 })
 
-test('a reply toast arms Enter-to-send, disarms when replied, and does not disarm twice on dispose', async () => {
+test('native Send replies without ever arming a keyboard hook', async () => {
   const fake = fakeHost()
   const received = []
   const notifier = createWindowsToast(config, fake.launch)
   await notifier.notify({ onReply: text => received.push(text) })
 
-  assert.deepEqual(fake.commands.map(c => c.type), ['reply-keys', 'show'])
-  assert.equal(fake.commands[0].armed, true)
+  assert.deepEqual(fake.commands.map(c => c.type), ['show'])
 
   const replyArg = fake.payloads[0].reply
   fake.stdout.write(JSON.stringify({
@@ -232,10 +231,10 @@ test('a reply toast arms Enter-to-send, disarms when replied, and does not disar
   assert.deepEqual(received, ['继续'])
 
   const disarms = fake.commands.filter(c => c.type === 'reply-keys' && c.armed === false)
-  assert.equal(disarms.length, 1)
+  assert.equal(disarms.length, 0)
 
   notifier.dispose()
-  assert.equal(fake.commands.filter(c => c.type === 'reply-keys' && c.armed === false).length, 1)
+  assert.equal(fake.commands.filter(c => c.type === 'reply-keys' && c.armed === false).length, 0)
 })
 
 test('Windows renders distinct native approval actions without a text input', { skip: process.platform !== 'win32' }, () => {
@@ -256,7 +255,7 @@ test('local reply routes isolate sessions, reject empty text and reject duplicat
   t.after(() => replies.dispose())
   const first = replies.register(text => received.push(['first', text]))
   const second = replies.register(text => received.push(['second', text]))
-  const decision = replies.register(() => received.push(['decision', 'allowed']))
+  const [decision] = replies.registerDecisionPair([() => received.push(['decision', 'allowed']), () => {}])
 
   assert.equal(await replies.dispatch(first.argument, { reply: ' ' }), false)
   assert.equal(await replies.dispatch(first.argument, {}), false)
@@ -471,7 +470,7 @@ test('a failed toast write replaces the host and does not consume the next toast
   notifier.dispose()
 })
 
-test('releasing a reply route disarms the host that showed it', async () => {
+test('replacing the host never arms keyboard hooks', async () => {
   const commandsByChild = []
   const children = []
   const notifier = createWindowsToast(config, () => {
@@ -504,14 +503,13 @@ test('releasing a reply route disarms the host that showed it', async () => {
     return child
   })
   await notifier.notify({ onReply() {} })
-  assert.deepEqual(commandsByChild[0].map(c => c.type), ['reply-keys', 'show'])
-  assert.equal(commandsByChild[0][0].armed, true)
+  assert.deepEqual(commandsByChild[0].map(c => c.type), ['show'])
   children[0].emit('close', 0)
   await notifier.notify({ message: 'plain' })
   assert.equal(children.length, 2)
   assert.equal(commandsByChild[1].some(c => c.type === 'reply-keys'), false)
   notifier.dispose()
-  assert.equal(commandsByChild[0].filter(c => c.type === 'reply-keys' && c.armed === false).length, 1)
+  assert.equal(commandsByChild[0].filter(c => c.type === 'reply-keys' && c.armed === false).length, 0)
   assert.equal(commandsByChild[1].some(c => c.type === 'reply-keys'), false)
 })
 
@@ -541,6 +539,7 @@ test('native helper resolver honors explicit overrides, optional package, and SH
     arch: 'x64',
     resolvePkg: () => mockPkgJson,
     exists: p => p === mockBin,
+    readVersion: () => getPackageVersion(),
   }), mockBin)
 
   const urls = getHelperAssetUrls('0.2.2')
@@ -664,7 +663,7 @@ test('activation acknowledgment is sent to the emitting toast host instance even
   notifier.dispose()
 })
 
-test('aborting options.signal after sending a reply toast disarms reply-keys and invalidates the reply route', async () => {
+test('aborting options.signal after sending a reply toast keeps keyboard hooks off and invalidates the reply route', async () => {
   const fake = fakeHost()
   const controller = new AbortController()
   const received = []
@@ -673,7 +672,7 @@ test('aborting options.signal after sending a reply toast disarms reply-keys and
   const replyArg = fake.payloads[0].reply
   controller.abort()
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(fake.commands.filter(c => c.type === 'reply-keys' && c.armed === false).length, 1)
+  assert.equal(fake.commands.filter(c => c.type === 'reply-keys' && c.armed === false).length, 0)
   fake.stdout.write(JSON.stringify({ type: 'activate', id: 12, argument: replyArg, input: { reply: 'late' } }) + '\n')
   while (fake.acks.length < 1) await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(fake.acks[0], { type: 'ack', id: 12, ok: false })
@@ -715,7 +714,7 @@ test('ensureHelperBinary falls back only on permission errors and preserves orig
     arch: 'x64',
     env,
     targetPath: preferred,
-    resolvePkg: () => { throw new Error('not installed') },
+    resolvePkg: () => { throw Object.assign(new Error('not installed'), { code: 'MODULE_NOT_FOUND' }) },
     exists: () => false,
     downloadImpl: async () => {
       networkCalls += 1
@@ -730,8 +729,9 @@ test('ensureHelperBinary falls back only on permission errors and preserves orig
     arch: 'x64',
     env,
     targetPath: preferred,
-    resolvePkg: () => { throw new Error('not installed') },
+    resolvePkg: () => { throw Object.assign(new Error('not installed'), { code: 'MODULE_NOT_FOUND' }) },
     exists: () => false,
+    readVersion: () => getPackageVersion(),
     downloadImpl: async ({ targetPath }) => {
       attemptedPaths.push(targetPath)
       if (targetPath === preferred) {
@@ -745,13 +745,19 @@ test('ensureHelperBinary falls back only on permission errors and preserves orig
   assert.notEqual(attemptedPaths[1], preferred)
   assert.equal(resolved, attemptedPaths[1])
 
+  await assert.rejects(ensureHelperBinary({
+    platform: 'win32', arch: 'x64', env, targetPath: preferred,
+    exists: () => false, readVersion: () => '0.0.1',
+    downloadImpl: async () => preferred,
+  }), /版本不匹配/)
+
   // When preferred is already the fallback path, preserve the original EACCES error.
   await assert.rejects(() => ensureHelperBinary({
     platform: 'win32',
     arch: 'x64',
     env,
     targetPath: resolved,
-    resolvePkg: () => { throw new Error('not installed') },
+    resolvePkg: () => { throw Object.assign(new Error('not installed'), { code: 'MODULE_NOT_FOUND' }) },
     exists: () => false,
     downloadImpl: async () => {
       throw Object.assign(new Error('EACCES: read-only cache'), { code: 'EACCES' })

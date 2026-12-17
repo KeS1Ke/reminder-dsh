@@ -169,3 +169,21 @@ test('lengthening the interval reschedules an already waiting notification', asy
   h.shown[1].close()
   await Promise.all([first, second])
 })
+
+test('coalesces waiting sessions, evicts oldest and expires stale work', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 })
+  const shown = []
+  const queue = createReminderQueue({ intervalSeconds: 1, maxPending: 2, maxAgeMs: 1500,
+    prepare: async () => ({}), show: o => shown.push(o.value) })
+  t.after(() => queue.dispose())
+  await queue.enqueue({ sessionId: 'a', value: 1 })
+  const jobs = ['b', 'c', 'c', 'd'].map((sessionId, i) => queue.enqueue({ sessionId, value: i + 2 }))
+  await flush()
+  t.mock.timers.tick(1000)
+  await flush()
+  assert.deepEqual(shown, [1, 4])
+  t.mock.timers.tick(1500)
+  await flush()
+  await Promise.all(jobs)
+  assert.deepEqual(shown, [1, 4])
+})

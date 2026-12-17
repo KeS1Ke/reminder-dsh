@@ -73,7 +73,6 @@ pub const KEY_WRITE: u32 = 0x20006;
 pub const REG_SZ: u32 = 1;
 pub const MOVEFILE_REPLACE_EXISTING: u32 = 1;
 pub const SW_SHOWNORMAL: i32 = 1;
-pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 pub const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
 pub const INVALID_HANDLE_VALUE: *mut c_void = (-1isize) as *mut c_void;
 
@@ -157,19 +156,7 @@ extern "system" {
         lp_new_file_name: *const u16,
         dw_flags: u32,
     ) -> i32;
-    pub fn GetCurrentThreadId() -> u32;
-    pub fn OpenProcess(
-        dw_desired_access: u32,
-        b_inherit_handle: i32,
-        dw_process_id: u32,
-    ) -> *mut c_void;
     pub fn CloseHandle(h_object: *mut c_void) -> i32;
-    pub fn QueryFullProcessImageNameW(
-        h_process: *mut c_void,
-        dw_flags: u32,
-        lp_exe_name: *mut u16,
-        lpdw_size: *mut u32,
-    ) -> i32;
     pub fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
     pub fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
     pub fn Process32NextW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
@@ -374,17 +361,20 @@ pub fn reg_delete_tree_hkcu(subkey: &str) -> Result<(), String> {
 
 /// List immediate subkey names under an HKCU key (for `--cleanup --all`).
 /// A missing key yields an empty list.
-pub fn reg_list_subkeys_hkcu(subkey: &str) -> Vec<String> {
+pub fn reg_list_subkeys_hkcu(subkey: &str) -> Result<Vec<String>, String> {
     let subkey_w = to_wide(subkey);
     let mut hkey: HKey = ptr::null_mut();
     let status =
         unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey_w.as_ptr(), 0, KEY_READ, &mut hkey) };
+    if status == 2 || status == 3 {
+        return Ok(Vec::new());
+    }
     if status != 0 {
-        return Vec::new();
+        return Err(format!("RegOpenKeyExW failed: {status}"));
     }
     let _guard = RegKeyGuard(hkey);
     let mut names = Vec::new();
-    for index in 0..4096u32 {
+    for index in 0..u32::MAX {
         let mut buf = vec![0u16; 512];
         let mut len = buf.len() as u32;
         let status = unsafe {
@@ -399,10 +389,13 @@ pub fn reg_list_subkeys_hkcu(subkey: &str) -> Vec<String> {
                 ptr::null_mut(),
             )
         };
+        if status == 259 {
+            break;
+        } // ERROR_NO_MORE_ITEMS
         if status != 0 {
-            break; // ERROR_NO_MORE_ITEMS or an error: stop enumerating.
+            return Err(format!("RegEnumKeyExW failed: {status}"));
         }
         names.push(from_wide_buf(&buf[..(len as usize).min(buf.len())]));
     }
-    names
+    Ok(names)
 }

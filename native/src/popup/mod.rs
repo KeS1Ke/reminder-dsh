@@ -1,12 +1,9 @@
-pub mod reply_keys_logic;
 pub mod xml;
 
 #[cfg(windows)]
 pub mod activator;
 #[cfg(windows)]
 pub mod identity;
-#[cfg(windows)]
-pub mod reply_keys;
 #[cfg(windows)]
 pub mod sound;
 #[cfg(windows)]
@@ -49,9 +46,14 @@ pub fn run_toast_host(assets_dir: Option<String>) -> Result<(), String> {
     let (show_tx, show_rx) = mpsc::channel::<ShowToastPayload>();
     let show_emit = Arc::clone(&emit);
     let show_worker = std::thread::spawn(move || {
+        let com = ComGuard::new_mta();
         while let Ok(payload) = show_rx.recv() {
             let id = payload.id;
-            match toast::show_toast_payload(&payload, assets_dir.as_deref(), true) {
+            match com
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|_| toast::show_toast_payload(&payload, assets_dir.as_deref(), true))
+            {
                 Ok(()) => {
                     let _ = show_emit(&ToastEvent::ShowResult {
                         id,
@@ -114,13 +116,8 @@ pub fn run_toast_host(assets_dir: Option<String>) -> Result<(), String> {
             }
         }
         match serde_json::from_str::<ToastCommand>(trimmed) {
-            Ok(ToastCommand::ReplyKeys { armed }) => {
-                if armed {
-                    reply_keys::arm();
-                } else {
-                    reply_keys::disarm();
-                }
-            }
+            // Legacy hosts can still send this command. Windows owns all input handling.
+            Ok(ToastCommand::ReplyKeys { .. }) => {}
             Ok(ToastCommand::Ack { id, ok }) => {
                 activator::resolve_ack(id, ok);
             }

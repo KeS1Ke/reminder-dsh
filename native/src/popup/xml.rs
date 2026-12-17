@@ -93,7 +93,10 @@ fn push_uri_segment_escaped(out: &mut String, s: &str) {
 /// `\\?\C:\f` -> `C:\f`. Other paths are returned unchanged.
 pub fn strip_extended_prefix(path: &str) -> String {
     // The UNC marker's case varies (\\?\unc\ from some canonicalizers).
-    if path.len() >= 8 && path[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+    if path
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\UNC\"))
+    {
         return format!(r"\\{}", &path[8..]);
     }
     if let Some(rest) = path.strip_prefix(r"\\?\") {
@@ -105,7 +108,10 @@ pub fn strip_extended_prefix(path: &str) -> String {
 pub fn path_to_file_uri(path: &str) -> String {
     // canonicalize() yields extended-length paths; the UNC form must become
     // file://server/share/... (authority = server), not file://%3F/UNC/...
-    if path.len() >= 8 && path[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+    if path
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\UNC\"))
+    {
         let normalized = path[8..].replace('\\', "/");
         let mut out = String::from("file://");
         push_uri_segment_escaped(&mut out, &normalized);
@@ -359,6 +365,16 @@ mod tests {
         assert_eq!(
             parse_desktop_exe_from_command(r#""\DeepSeek Harness.exe""#),
             None
+        );
+    }
+
+    #[test]
+    fn unicode_paths_do_not_split_utf8() {
+        let path = r"D:\项目\assets\icon.png";
+        assert_eq!(strip_extended_prefix(path), path);
+        assert_eq!(
+            path_to_file_uri(path),
+            "file:///D:/%E9%A1%B9%E7%9B%AE/assets/icon.png"
         );
     }
 

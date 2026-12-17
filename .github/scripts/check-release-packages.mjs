@@ -155,7 +155,11 @@ if (helperPack) {
   }
 }
 
-const tag = option('--tag')
+const tag = option('--tag') ?? (process.env.GITHUB_REF_TYPE === 'tag' ? process.env.GITHUB_REF_NAME : undefined)
+if (args.includes('--tag') || process.env.GITHUB_REF_TYPE === 'tag') {
+  check(Boolean(tag), 'missing release tag')
+  check(optionalSpec === mainPkg.version, 'release requires a matching optional helper dependency')
+}
 if (tag) {
   check(
     tag === `v${mainPkg.version}`,

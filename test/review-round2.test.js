@@ -54,7 +54,7 @@ test('LRU eviction never tears a decision pair', async t => {
   replies.registerOpen(() => {})
   replies.registerOpen(() => {})
   replies.registerOpen(() => {})
-  // Open routes evicted first; the pair survives together or not at all.
+  // The pair survives together or not at all.
   const allowOk = replies.accept(`${allow.argument}:decision`).accepted
   if (!allowOk) {
     assert.equal(replies.accept(`${reject.argument}:decision`).accepted, false)
@@ -114,4 +114,18 @@ test('helperEnv dedupes PATH/Path case-insensitively', () => {
   assert.deepEqual(Object.keys(env).filter(k => k.toLowerCase() === 'path'), ['PATH'])
   assert.equal(env['ProgramFiles(x86)'], 'C:\\PF86')
   assert.equal(env.USERNAME, 'u')
+})
+
+test('reply and approval tokens are not interchangeable', t => {
+  const routes = createToastReplies()
+  t.after(() => routes.dispose())
+  const calls = []
+  const [allow, deny] = routes.registerDecisionPair([() => calls.push('allow'), () => calls.push('deny')])
+  const reply = routes.register(text => calls.push(text))
+  assert.equal(routes.accept(allow.argument, { reply: 'text' }).accepted, false)
+  assert.equal(routes.accept(reply.argument + ':decision').accepted, false)
+  assert.equal(routes.accept(deny.argument + ':decision').accepted, true)
+  assert.equal(routes.accept(allow.argument + ':decision').accepted, false)
+  assert.equal(routes.accept(reply.argument, { reply: 'ok' }).accepted, true)
+  assert.deepEqual(calls, ['deny', 'ok'])
 })

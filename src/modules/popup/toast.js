@@ -14,12 +14,10 @@ const maxTitleChars = 200
 const maxMessageChars = 1000
 const maxStdoutLineChars = 64 * 1024
 const defaultShowTimeoutMs = 10_000
-const defaultArmedTtlMs = 5 * 60 * 1000
 
 export function createWindowsToast(config, launchHost = spawn, helper, options = {}) {
   const {
     showTimeoutMs = defaultShowTimeoutMs,
-    armedTtlMs = defaultArmedTtlMs,
     logger = { warn() {} },
   } = options
   const lifetime = new AbortController()
@@ -30,8 +28,8 @@ export function createWindowsToast(config, launchHost = spawn, helper, options =
 
   // Approvals jump ahead of queued completions so a backlog (or a slow
   // helper download queued behind one) cannot delay a decision prompt.
-  // A separate approval host was rejected: it would register a second COM
-  // activator / reply-keys hook for the same identity. In-flight work is
+  // A separate approval host would be unsafe: it would register a second COM
+  // activator for the same identity. In-flight work is
   // bounded by the show timeout instead.
   function enqueue(task, priority = false) {
     return new Promise((resolve, reject) => {
@@ -71,7 +69,7 @@ export function createWindowsToast(config, launchHost = spawn, helper, options =
     }
   }
 
-  // One native helper process shows every later toast and hosts the COM activator & Enter hook.
+  // One native helper process shows every later toast and hosts the COM activator.
   function startHost() {
     if (lifetime.signal.aborted) return Promise.reject(lifetime.signal.reason)
     if (host) return host.ready
@@ -253,41 +251,20 @@ export function createWindowsToast(config, launchHost = spawn, helper, options =
   }
 
   return {
-    async notify({ title = config.title, message = config.message, signal, onReply, onDecision, onOpen, sound, fallbackSound } = {}) {
+    async notify({ title = config.title, message = config.message, signal, summarySignal, onReply, onDecision, onOpen, sound, fallbackSound } = {}) {
       signal = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal
       if (signal.aborted) return
       const payload = {
         title: truncateText(title ?? '', maxTitleChars),
         message: truncateText(message ?? '', maxMessageChars),
       }
-      const routes = []
       let sent = false
-      // Disarm only the process that was armed. A restarted host has its own Enter-to-send count.
-      let armedHost, armedTimer
-      const disarm = () => {
-        clearTimeout(armedTimer)
-        armedTimer = undefined
-        const target = armedHost
-        armedHost = undefined
-        if (target) writeJsonLine(target.child, { type: 'reply-keys', armed: false })
-      }
-      const arm = () => {
-        if (!onReply || armedHost === host) return
-        if (writeJsonLine(host.child, { type: 'reply-keys', armed: true })) {
-          armedHost = host
-          // The global Enter hook must not stay armed indefinitely; the
-          // reply route itself stays valid for the Send button.
-          clearTimeout(armedTimer)
-          armedTimer = setTimeout(disarm, armedTtlMs)
-          armedTimer.unref?.()
-        }
-      }
+      const group = new Set()
       try {
         if (onOpen) {
           // Keep the jump available while the notification sits in the action center, even after this turn ended.
-          const open = replies.registerOpen(onOpen, lifetime.signal)
+          const open = replies.registerOpen(onOpen, lifetime.signal, group)
           if (!open) return
-          routes.push(open)
           // The body click is a background activation: it notifies this process, then opens the app.
           payload.open = open.argument
         }
@@ -295,25 +272,15 @@ export function createWindowsToast(config, launchHost = spawn, helper, options =
           const pair = replies.registerDecisionPair([
             () => onDecision('allowed-once'),
             () => onDecision('rejected'),
-          ], signal)
+          ], signal, group)
           if (!pair) return
-          routes.push(...pair)
           payload.approval = pair.map((route, index) => ({
             label: index === 0 ? '允许' : '拒绝',
             argument: `${route.argument}:decision`,
           }))
         } else if (onReply) {
-          const reply = replies.register(text => {
-            disarm()
-            return onReply(text)
-          }, signal)
+          const reply = replies.register(onReply, signal, group)
           if (!reply) return
-          const release = reply.release
-          reply.release = () => {
-            disarm()
-            release()
-          }
-          routes.push(reply)
           Object.assign(payload, { reply: reply.argument, replyPlaceholder: '回复 DSH', replyLabel: '发送' })
         }
         await enqueue(async () => {
@@ -332,8 +299,8 @@ export function createWindowsToast(config, launchHost = spawn, helper, options =
             if (typeof fallbackSound === 'string' && fallbackSound && fallbackSound !== currentSound) {
               payload.fallbackSound = fallbackSound
             } else delete payload.fallbackSound
-            arm()
             try {
+              if (summarySignal?.aborted) payload.message = ''
               await requestToast(payload)
             } catch (error) {
               if (signal.aborted) return
@@ -354,7 +321,7 @@ export function createWindowsToast(config, launchHost = spawn, helper, options =
           }
         }, Boolean(onDecision))
       } finally {
-        if (!sent) for (const route of routes) route.release()
+        if (!sent) for (const route of group) route.release()
       }
     },
     dispose() {

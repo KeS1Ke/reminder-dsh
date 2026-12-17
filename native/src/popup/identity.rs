@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::fs;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,7 +9,7 @@ use std::sync::{Mutex, OnceLock};
 
 use windows::core::{Interface, GUID, PCWSTR};
 use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM};
-use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 
 use crate::instance::{
@@ -24,6 +25,7 @@ use crate::win32::{
 const PKEY_AUMID_FMTID: GUID = GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3);
 
 const VT_LPWSTR: u16 = 31;
+const DISPLAY_NAME: &str = "DeepSeek Harness";
 const VT_CLSID: u16 = 72;
 const SHCNE_CREATE: i32 = 0x0000_0002;
 const SHCNE_UPDATEITEM: i32 = 0x0000_2000;
@@ -69,23 +71,73 @@ struct IPropertyStoreVtblRaw {
 static REGISTERED: OnceLock<Mutex<HashSet<(String, Option<String>, String)>>> = OnceLock::new();
 static STAGED_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn read_shortcut_icon_location(link_path: &Path) -> Option<String> {
-    let path_w = to_wide(&link_path.to_string_lossy());
+struct Shortcut {
+    id: String,
+    target: String,
+    icon: String,
+}
+
+fn read_shortcut(path: &Path) -> windows::core::Result<Shortcut> {
+    let path_w = to_wide(&path.to_string_lossy());
     unsafe {
-        let shell_link: IShellLinkW =
-            CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
-        let file: IPersistFile = shell_link.cast().ok()?;
-        file.Load(PCWSTR::from_raw(path_w.as_ptr()), STGM(0)).ok()?;
-        let mut buf = vec![0u16; 1024];
-        let mut icon_index: i32 = 0;
-        shell_link.GetIconLocation(&mut buf, &mut icon_index).ok()?;
-        let icon_path = from_wide_buf(&buf);
-        if icon_path.is_empty() {
-            None
-        } else {
-            Some(format!("{icon_path},{icon_index}"))
-        }
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        let file: IPersistFile = link.cast()?;
+        file.Load(PCWSTR::from_raw(path_w.as_ptr()), STGM(0))?;
+        let store: IPropertyStore = link.cast()?;
+        let id = store
+            .GetValue(&PROPERTYKEY {
+                fmtid: PKEY_AUMID_FMTID,
+                pid: 5,
+            })?
+            .to_string();
+        let mut buf = vec![0u16; 32768];
+        link.GetPath(&mut buf, ptr::null_mut(), 4)?; // SLGP_RAWPATH
+        let target = from_wide_buf(&buf);
+        let mut index = 0;
+        link.GetIconLocation(&mut buf, &mut index)?;
+        Ok(Shortcut {
+            id,
+            target,
+            icon: format!("{},{index}", from_wide_buf(&buf)),
+        })
     }
+}
+
+// Do not follow symlinks or junctions inside the notification directory.
+fn present(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_attributes() & 0x400 != 0 => {
+            Err(format!("Unexpected reparse point: {}", path.display()))
+        }
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+fn owned_shortcut(path: &Path, app_id: &str) -> Result<Option<Shortcut>, String> {
+    if !present(path)? {
+        return Ok(None);
+    }
+    let info = read_shortcut(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if info.id != app_id
+        || !info
+            .target
+            .to_ascii_lowercase()
+            .ends_with(r"\deepseek harness.exe")
+    {
+        return Err(format!("Unrecognized shortcut: {}", path.display()));
+    }
+    Ok(Some(info))
+}
+
+fn remove_link(path: &Path) -> Result<(), String> {
+    fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let wide = to_wide(&path.to_string_lossy());
+    unsafe {
+        SHChangeNotify(SHCNE_DELETE, SHCNF_PATHW, wide.as_ptr().cast(), ptr::null());
+    }
+    Ok(())
 }
 
 fn write_and_swap_shortcut(
@@ -197,6 +249,12 @@ fn write_and_swap_shortcut(
     Ok(())
 }
 
+// Windows uses the Start menu link's file stem as the toast attribution.
+// Keep the validated AUMID in the directory so every stack slot has the same label.
+fn shortcut_path(root: &Path, app_id: &str) -> PathBuf {
+    root.join(app_id).join(format!("{DISPLAY_NAME}.lnk"))
+}
+
 pub fn register_toast_identity(
     app_id: &str,
     assets_dir: &Path,
@@ -241,71 +299,71 @@ pub fn register_toast_identity(
         // papered over by the cache.
         let link_ok = match desktop {
             Some(_) => get_programs_folder().is_some_and(|programs| {
-                PathBuf::from(programs)
-                    .join("DeepSeek Harness Notifications")
-                    .join(format!(
-                        "DeepSeek Harness{}.lnk",
-                        shortcut_suffix(app_id, instance)
-                    ))
-                    .is_file()
+                let root = PathBuf::from(programs).join("DeepSeek Harness Notifications");
+                shortcut_path(&root, app_id).is_file()
             }),
             None => true,
         };
-        if icon_ok && activator_ok && link_ok {
+        let name_ok = reg_read_sz(HKEY_CURRENT_USER, &reg_path, Some("DisplayName")).as_deref()
+            == Some(DISPLAY_NAME);
+        if name_ok && icon_ok && activator_ok && link_ok {
             return Ok(());
         }
     }
 
     let key = reg_create_hkcu(&reg_path)?;
-    let display_name = match instance {
-        Some(instance) => format!("DeepSeek Harness ({})", instance.short_suffix),
-        None => "DeepSeek Harness".to_string(),
-    };
-    reg_set_sz(key.0, "DisplayName", &display_name)?;
+    reg_set_sz(key.0, "DisplayName", DISPLAY_NAME)?;
     reg_set_sz(key.0, "IconUri", &icon_png_str)?;
     reg_set_sz(key.0, "CustomActivator", clsid_str)?;
 
     if let Some(desktop_exe) = desktop {
-        if let Some(programs) = get_programs_folder() {
-            let directory = PathBuf::from(programs).join("DeepSeek Harness Notifications");
-            let suffix = shortcut_suffix(app_id, instance);
-            let link = directory.join(format!("DeepSeek Harness{suffix}.lnk"));
-            let icon_source = icon_ico_str.as_deref().unwrap_or(desktop_exe);
-            let expected_icon = format!("{icon_source},0");
-            let current_icon = if link.is_file() {
-                read_shortcut_icon_location(&link)
-            } else {
-                None
-            };
-            let same_icon = current_icon
-                .as_deref()
-                .is_some_and(|c| c.to_lowercase() == expected_icon.to_lowercase());
-            let same_target =
-                reg_query_sz(key.0, Some("DesktopShortcutTarget")).as_deref() == Some(desktop_exe);
-            // The shortcut also embeds the AUMID + activator CLSID; if the
-            // registry activator changed (instance switch), rewrite it even
-            // when icon/target look unchanged.
-            let same_activator =
-                reg_query_sz(key.0, Some("DesktopShortcutActivator")).as_deref() == Some(clsid_str);
+        let programs = get_programs_folder().ok_or("Start menu folder unavailable")?;
+        let root = PathBuf::from(programs).join("DeepSeek Harness Notifications");
+        let link = shortcut_path(&root, app_id);
+        let directory = root.join(app_id);
+        let legacy = root.join(format!(
+            "DeepSeek Harness{}.lnk",
+            shortcut_suffix(app_id, instance)
+        ));
+        let icon_source = icon_ico_str.as_deref().unwrap_or(desktop_exe);
+        let expected_icon = format!("{icon_source},0");
+        present(&root)?;
+        present(&directory)?;
+        let current = owned_shortcut(&link, app_id)?;
+        let same_icon = current
+            .as_ref()
+            .is_some_and(|s| s.icon.eq_ignore_ascii_case(&expected_icon));
+        let same_target = current
+            .as_ref()
+            .is_some_and(|s| s.target.eq_ignore_ascii_case(desktop_exe))
+            && reg_query_sz(key.0, Some("DesktopShortcutTarget")).as_deref() == Some(desktop_exe);
+        // The shortcut also embeds the AUMID + activator CLSID; if the
+        // registry activator changed (instance switch), rewrite it even
+        // when icon/target look unchanged.
+        let same_activator =
+            reg_query_sz(key.0, Some("DesktopShortcutActivator")).as_deref() == Some(clsid_str);
 
-            if !link.is_file() || !same_target || !same_icon || !same_activator {
-                fs::create_dir_all(&directory)
-                    .map_err(|e| format!("Failed to create Start Menu folder: {e}"))?;
-                let seq = STAGED_SEQ.fetch_add(1, Ordering::Relaxed);
-                let staged = directory.join(format!(".register-{}-{seq}.lnk", std::process::id()));
-                let res = write_and_swap_shortcut(
-                    &staged,
-                    &link,
-                    desktop_exe,
-                    icon_source,
-                    app_id,
-                    clsid_u128,
-                );
-                let _ = fs::remove_file(&staged);
-                res?;
-                reg_set_sz(key.0, "DesktopShortcutTarget", desktop_exe)?;
-                reg_set_sz(key.0, "DesktopShortcutActivator", clsid_str)?;
-            }
+        if !link.is_file() || !same_target || !same_icon || !same_activator {
+            fs::create_dir_all(&directory)
+                .map_err(|e| format!("Failed to create Start Menu folder: {e}"))?;
+            let seq = STAGED_SEQ.fetch_add(1, Ordering::Relaxed);
+            let staged = directory.join(format!(".register-{}-{seq}.lnk", std::process::id()));
+            let res = write_and_swap_shortcut(
+                &staged,
+                &link,
+                desktop_exe,
+                icon_source,
+                app_id,
+                clsid_u128,
+            );
+            let _ = fs::remove_file(&staged);
+            res?;
+            reg_set_sz(key.0, "DesktopShortcutTarget", desktop_exe)?;
+            reg_set_sz(key.0, "DesktopShortcutActivator", clsid_str)?;
+        }
+        // Retire the old link only after a working replacement exists.
+        if owned_shortcut(&legacy, app_id)?.is_some() {
+            remove_link(&legacy)?;
         }
     }
 
@@ -322,74 +380,150 @@ pub fn register_toast_identity(
 /// `--cleanup --all` is the documented uninstall path. Best-effort per
 /// entry; failures are collected and reported.
 pub fn cleanup_toast_identity(all: bool) -> Result<(), String> {
+    let _com = crate::win32::ComGuard::new_mta()?;
     let instance = current_instance();
     let mut errors = Vec::new();
     let app_ids: Vec<String> = if all {
-        reg_list_subkeys_hkcu(r"Software\Classes\AppUserModelId")
+        reg_list_subkeys_hkcu(r"Software\Classes\AppUserModelId")?
             .into_iter()
             .filter(|name| is_owned_app_id_name(name))
             .collect()
     } else {
         owned_app_ids(instance)
     };
-    for app_id in &app_ids {
-        let reg_path = format!(r"Software\Classes\AppUserModelId\{app_id}");
-        if let Err(err) = reg_delete_tree_hkcu(&reg_path) {
+    let root = PathBuf::from(get_programs_folder().ok_or("Start menu folder unavailable")?)
+        .join("DeepSeek Harness Notifications");
+    let mut ids: HashSet<_> = app_ids.into_iter().collect();
+    if present(&root)? && all {
+        for entry in fs::read_dir(&root).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if is_owned_app_id_name(&name) {
+                ids.insert(name);
+            } else if name.starts_with(DISPLAY_NAME)
+                && name.ends_with(".lnk")
+                && present(&entry.path())?
+            {
+                // Allow cleanup after registry removal, but never delete by prefix.
+                if let Ok(info) = read_shortcut(&entry.path()) {
+                    if is_owned_app_id_name(&info.id) {
+                        ids.insert(info.id);
+                    }
+                }
+            }
+        }
+    }
+    for id in ids {
+        if let Err(err) = cleanup_links(&root, &id) {
+            errors.push(err);
+            continue;
+        }
+        if let Err(err) = reg_delete_tree_hkcu(&format!(r"Software\Classes\AppUserModelId\{id}")) {
             errors.push(err);
         }
     }
-    if let Some(programs) = get_programs_folder() {
-        let directory = PathBuf::from(programs).join("DeepSeek Harness Notifications");
-        let links: Vec<PathBuf> = if all {
-            fs::read_dir(&directory)
-                .map(|entries| {
-                    entries
-                        .flatten()
-                        .map(|entry| entry.path())
-                        .filter(|path| {
-                            path.extension().is_some_and(|ext| ext == "lnk")
-                                && path.file_name().is_some_and(|name| {
-                                    name.to_string_lossy().starts_with("DeepSeek Harness")
-                                })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            owned_app_ids(instance)
-                .iter()
-                .map(|app_id| {
-                    directory.join(format!(
-                        "DeepSeek Harness{}.lnk",
-                        shortcut_suffix(app_id, instance)
-                    ))
-                })
-                .collect()
-        };
-        for link in links {
-            match fs::remove_file(&link) {
-                Ok(()) => {
-                    let link_w = to_wide(&link.to_string_lossy());
-                    unsafe {
-                        SHChangeNotify(
-                            SHCNE_DELETE,
-                            SHCNF_PATHW,
-                            link_w.as_ptr() as *const c_void,
-                            ptr::null(),
-                        );
-                    }
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => errors.push(format!("Failed to remove {}: {err}", link.display())),
-            }
-        }
-        // Remove the folder only if it is now empty (other instances may
-        // still have shortcuts in it).
-        let _ = fs::remove_dir(&directory);
+    if let Err(err) = remove_empty(&root) {
+        errors.push(err);
     }
     if errors.is_empty() {
         Ok(())
     } else {
         Err(errors.join("; "))
+    }
+}
+
+fn remove_empty(path: &Path) -> Result<(), String> {
+    match fs::remove_dir(path) {
+        Ok(()) => Ok(()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+            ) =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+fn cleanup_links(root: &Path, id: &str) -> Result<(), String> {
+    let dir = root.join(id);
+    if present(&dir)? {
+        let link = shortcut_path(root, id);
+        if owned_shortcut(&link, id)?.is_some() {
+            remove_link(&link)?;
+        }
+        remove_empty(&dir)?;
+    }
+    let (base, suffix) = id
+        .split_once(".I")
+        .map_or((id, String::new()), |(base, hash)| {
+            (base, format!(" ({})", &hash[..8]))
+        });
+    let legacy = root.join(format!(
+        "{DISPLAY_NAME}{}{suffix}.lnk",
+        shortcut_suffix(base, None)
+    ));
+    if owned_shortcut(&legacy, id)?.is_some() {
+        remove_link(&legacy)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_checks_link_identity_and_target_before_removal() {
+        let _com = crate::win32::ComGuard::new_mta().unwrap();
+        let root = std::env::temp_dir().join(format!("dsh-link-test-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let id = "KeS1Ke.DSH.I9d4193a0b14e59c7";
+        let dir = root.join(id);
+        fs::create_dir(&dir).unwrap();
+        let link = shortcut_path(&root, id);
+        let legacy = root.join("DeepSeek Harness (9d4193a0).lnk");
+        let stage = root.join("stage.lnk");
+        let target = root.join("DeepSeek Harness.exe");
+        fs::write(&target, []).unwrap();
+        let target = target.to_str().unwrap();
+        let create = |path: &Path, identity: &str, exe: &str| {
+            write_and_swap_shortcut(
+                &stage,
+                path,
+                exe,
+                target,
+                identity,
+                activator_clsid_u128(None),
+            )
+            .unwrap();
+        };
+        create(&link, "Other.App", target);
+        assert!(cleanup_links(&root, id).is_err());
+        assert!(link.is_file());
+        create(&link, id, r"C:\Windows\notepad.exe");
+        assert!(cleanup_links(&root, id).is_err());
+        assert!(link.is_file());
+        create(&link, id, target);
+        create(&legacy, id, target);
+        cleanup_links(&root, id).unwrap();
+        assert!(!legacy.exists() && !dir.exists());
+        fs::remove_file(target).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn notification_shortcuts_keep_distinct_paths_but_identical_labels() {
+        let root = Path::new("Programs");
+        let first = shortcut_path(root, "KeS1Ke.DSH.I9d4193a0b14e59c7");
+        let second = shortcut_path(root, "KeS1Ke.DSH.2.I9d4193a0b14e59c7");
+        let other = shortcut_path(root, "KeS1Ke.DSH.Ica83881f097138bc");
+        assert_ne!(first, second);
+        assert_ne!(first, other);
+        for link in [first, second, other, shortcut_path(root, "KeS1Ke.DSH.3")] {
+            assert_eq!(link.file_stem().unwrap(), "DeepSeek Harness");
+        }
     }
 }

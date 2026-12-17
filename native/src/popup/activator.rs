@@ -6,7 +6,6 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::instance::{activator_clsid_u128, current_instance, is_known_app_id_for};
-use crate::popup::reply_keys;
 use crate::popup::toast::show_failure_toast;
 use crate::protocol::{parse_activation_route, ActivateInput, RouteKind, ToastEvent};
 use crate::win32::{
@@ -557,12 +556,10 @@ pub fn serve(assets_dir: Option<String>, emit: EventSender) -> Result<(), String
     }
     st.registration.store(cookie, Ordering::Release);
     st.registered.store(true, Ordering::Release);
-    reply_keys::start();
     Ok(())
 }
 
 pub fn shutdown() {
-    reply_keys::stop();
     let prev = state_slot().lock().ok().and_then(|mut slot| slot.take());
     if let Some(st) = prev {
         st.shutting_down.store(true, Ordering::Release);

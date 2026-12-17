@@ -17,7 +17,7 @@ function waitUntil(time, signal) {
 }
 
 /** FIFO completion queue with a live interval between Windows toast submissions. */
-export function createReminderQueue({ prepare, show, enabled = true, intervalSeconds = 10, prepareConcurrency = 3 }) {
+export function createReminderQueue({ prepare, show, enabled = true, intervalSeconds = 10, prepareConcurrency = 3, maxPending = 64, maxAgeMs = 600_000 }) {
   const pending = [], live = new Set()
   let running = false, disposed = false, lastSentAt, reschedule
   // Preparation (AI summary) runs ahead of the FIFO show order, but only a
@@ -75,23 +75,27 @@ export function createReminderQueue({ prepare, show, enabled = true, intervalSec
           if (prepared.error) throw prepared.error
           await waitForSlot(item.signal)
           item.signal.throwIfAborted()
+          item.sending = true
+          clearTimeout(item.expiry)
           await show({ ...item.options, ...prepared.value, signal: item.signal })
           if (!item.signal.aborted) lastSentAt = Date.now()
           item.resolve()
         } catch (error) {
           if (item.signal.aborted) item.resolve()
           else item.reject(error)
-        } finally { live.delete(item) }
+        } finally { remove(item) }
       }
     } finally { running = false }
   }
 
+  function remove(item) {
+    clearTimeout(item.expiry)
+    item.signal.removeEventListener('abort', item.cancel)
+    live.delete(item)
+  }
+
   function clear() {
     for (const item of live) item.controller.abort()
-    for (const item of pending.splice(0)) {
-      live.delete(item)
-      item.resolve()
-    }
     // Keep lastSentAt: toggling the module must not reset the minimum
     // interval between toast submissions.
   }
@@ -103,6 +107,20 @@ export function createReminderQueue({ prepare, show, enabled = true, intervalSec
       const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
       return new Promise((resolve, reject) => {
         const item = { options, controller, signal, resolve, reject }
+        // Only waiting completions can be superseded. Never abort a submitted toast's reply.
+        const waiting = [...live].filter(job => !job.sending && !job.signal.aborted)
+        const previous = options.sessionId && waiting.find(job => job.options.sessionId === options.sessionId)
+        if (previous) previous.controller.abort()
+        else if (waiting.length >= maxPending) waiting[0].controller.abort()
+        item.cancel = () => {
+          const index = pending.indexOf(item)
+          if (index < 0) return // pump owns the current item
+          pending.splice(index, 1)
+          remove(item)
+          resolve()
+        }
+        signal.addEventListener('abort', item.cancel, { once: true })
+        item.expiry = setTimeout(() => controller.abort(), maxAgeMs)
         // Prepare concurrently (bounded) but reserve FIFO position before any model call settles.
         item.prepared = (async () => {
           await acquirePrepare(signal)

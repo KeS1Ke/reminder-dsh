@@ -35,8 +35,7 @@ pub struct InstanceIdentity {
     /// AUMID suffix; collisions across distinct ids are negligible and, in
     /// the worst case, degrade to the old shared-identity behaviour.
     pub suffix: String,
-    /// First 8 hex chars of `suffix`, for human-visible names (shortcut /
-    /// display name) where the full suffix would be unwieldy.
+    /// First 8 hex chars of `suffix`, used to distinguish shortcut filenames.
     pub short_suffix: String,
     pub clsid_u128: u128,
     pub clsid_str: String,
@@ -253,7 +252,7 @@ pub fn is_known_app_id_for(app_id: &str, instance: Option<&InstanceIdentity>) ->
     }
 }
 
-/// Human-visible shortcut/display suffix for an effective app id, e.g.
+/// Shortcut filename suffix for an effective app id, e.g.
 /// `""`, `" 2"`, `" (1a2b3c4d)"` or `" 2 (1a2b3c4d)"`.
 pub fn shortcut_suffix(app_id: &str, instance: Option<&InstanceIdentity>) -> String {
     let base = match instance {

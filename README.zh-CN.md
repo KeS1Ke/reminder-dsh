@@ -4,6 +4,13 @@
 
 [English](https://github.com/KeS1Ke/reminder-dsh/blob/main/README.md) · [npm](https://www.npmjs.com/package/@kesike/reminder-dsh)
 
+## 0.2.7 更新内容
+
+- 修复 DSH 提问时缺少 Windows 通知的问题。启用系统通知后，待回答请求会立即显示首个问题的摘要和问题总数（多题时）。点击通知回到原会话作答，选项和提交操作保留在 DSH 内。问题文字可能出现在锁屏上。
+- 直接点击“发送”回复，插件不再拦截键盘。修复中文路径、角标启动时丢失连续更新、旧版辅助程序误加载和通知跳转失败后的确认问题。
+- 每个会话仅保留最新一条等待发送的完成提醒。最多等待 64 条，超过时淘汰最早的一条，等待 10 分钟后过期。提问、审批和已提交的通知独立处理。关闭总结后，尚未提交的完成通知只显示标题。
+- Windows x64 会自动安装同版本的 0.2.7 辅助程序。
+
 ## 0.2.6 更新内容
 
 - 主包、helper 子包 `@kesike/reminder-dsh-win32-x64` 与原生 helper 的版本号统一为 0.2.6。
@@ -25,10 +32,9 @@ dsh plugin --profile desktop add @kesike/reminder-dsh
 
 通知和角标由一个小型 Rust 原生辅助程序 `dsh-reminder-helper.exe` 显示（仅 Windows x64）。插件按以下顺序查找它：
 
-1. **`DSH_REMINDER_HELPER_PATH`**：设置了该环境变量时直接使用它指向的二进制。插件不会校验你以这种方式指定的文件，请只指向你信任的构建。
-2. **`@kesike/reminder-dsh-win32-x64` 可选子包**：已在 `optionalDependencies` 中以相同版本（`0.2.6`）声明，且声明了 `os: ["win32"]` 和 `cpu: ["x64"]`，npm 只在 Windows x64 上自动安装、其他平台自动跳过。
+1. **`DSH_REMINDER_HELPER_PATH`** 指向的可信构建优先。0.2.7 检查程序版本和已有的 SHA-256 校验文件，指定程序无效时直接报错。未指定时，源码工作区优先检查 `native/target/release/dsh-reminder-helper.exe`，其他候选项会跳过版本不匹配的程序。
+2. **`@kesike/reminder-dsh-win32-x64` 可选子包**：已在 `optionalDependencies` 中以相同版本（`0.2.7`）声明，且声明了 `os: ["win32"]` 和 `cpu: ["x64"]`，npm 只在 Windows x64 上自动安装、其他平台自动跳过。
 3. **`postinstall` 下载**：安装时找不到 helper 时，`postinstall` 脚本会从 `KeS1Ke/reminder-dsh` 的 `v<包版本>` GitHub Release 下载 `dsh-reminder-helper-win32-x64.exe` 及其 `dsh-reminder-helper-win32-x64.exe.sha256` 校验文件，校验 SHA-256 通过后才写入包内的 `bin/` 目录。如果安装时下载失败（例如离线），安装仍会成功并给出警告，首次发送提醒时会重试下载；若届时包目录不可写，校验通过的二进制会改存到缓存目录 `%LOCALAPPDATA%\kesike-reminder-dsh\bin\<版本>\`。
-4. **本地构建**：源码目录中用 `native/Cargo.toml` 编译出的 `native/target/release/dsh-reminder-helper.exe`，见下文源码安装说明。
 
 **关闭自动下载。** 在安装命令的环境中设置 `REMINDER_DSH_SKIP_HELPER_DOWNLOAD=1` 即可禁用自动下载 helper：
 
@@ -41,7 +47,7 @@ dsh plugin --profile desktop add @kesike/reminder-dsh
 
 **供应链残余风险，如实说明。** SHA-256 校验能证明下载到的二进制与同一 GitHub Release 中发布的校验文件一致，可防下载损坏、截断或资产不匹配；但校验文件与二进制来自同一个 Release，因此防不了 GitHub 账号或 Release 本身被攻破。helper 可执行文件**没有 Authenticode 代码签名**：Windows 无法显示其已验证的发布者，SmartScreen 或杀毒软件可能会对它发出警告。如果不能接受这一点，请按上文禁用下载、从源码自行编译 helper，并用 `DSH_REMINDER_HELPER_PATH` 指向你的构建。
 
-**GitHub 源码安装。** 把命令里的包名换成 `github:KeS1Ke/reminder-dsh` 得到的是源码树，其中不包含预编译 helper。此时同样会走 `postinstall` 下载，并按源码 `package.json` 的版本号选择 Release 标签，因此需要网络，且该版本必须已发布对应的 Release 资产。不想下载的话，请在 Windows x64 上执行 `cargo build --release --manifest-path native/Cargo.toml` 编译（运行时会查找 `native/target/release/dsh-reminder-helper.exe`），或通过 `DSH_REMINDER_HELPER_PATH` 指定编译后的 `dsh-reminder-helper.exe`。
+**GitHub 源码安装。** 把命令里的包名换成 `github:KeS1Ke/reminder-dsh` 得到的是源码树，其中不包含预编译 helper。若可选子包不可用，则通过 `postinstall` 下载，并按源码 `package.json` 的版本号选择 Release 标签，因此需要网络，且该版本必须已发布对应的 Release 资产。不想下载的话，请在 Windows x64 上执行 `cargo build --release --manifest-path native/Cargo.toml` 编译（运行时会查找 `native/target/release/dsh-reminder-helper.exe`），或通过 `DSH_REMINDER_HELPER_PATH` 指定编译后的 `dsh-reminder-helper.exe`。
 
 ### 非 Windows 后端
 
@@ -53,10 +59,10 @@ dsh plugin --profile desktop add @kesike/reminder-dsh
 
 | 设置 | 默认值 | 用途 |
 | --- | --- | --- |
-| Windows 系统通知 | 开启 | 接收主会话完成和人工审批的原生通知 |
+| Windows 系统通知 | 开启 | 接收主会话完成、待回答问题和人工审批的原生通知 |
 | 在通知中显示任务总结 | 开启 | 在完成通知正文中加入简短 AI 总结；关闭后仅显示会话标题，并跳过总结的模型调用 |
 | 弹窗提示音 | 开启 | 弹窗出现时播放约 1 秒的默认叮声，或上传最长 5 秒的 wav / mp3；关闭后通知声音交由 Windows 及其系统设置处理 |
-| 通知发送间隔 | 10 秒 | 两条完成通知提交给 Windows 的最短间隔，可设 1–300 秒；审批通知不受该间隔延迟 |
+| 通知发送间隔 | 10 秒 | 两条完成通知提交给 Windows 的最短间隔，可设 1–300 秒；提问和审批通知不受该间隔延迟 |
 | Windows 任务栏完成角标 | 关闭 | 在目标窗口的任务栏图标上显示未查看完成数 |
 | 目标窗口标题包含 | 空 | 自动识别 DSH 窗口，或填写能唯一匹配的标题文字 |
 
@@ -67,7 +73,7 @@ dsh plugin --profile desktop add @kesike/reminder-dsh
 - **完成通知**使用会话标题，取不到标题时用配置的备用标题。主会话正常结束并进入空闲才触发。子会话、失败或取消的轮次以及恢复历史会话均不触发完成提醒。多个完成事件按顺序提交。
 - **同时出现的多条弹窗**会轮流使用插件自己的 5 个通知身份（`KeS1Ke.DSH` 到 `KeS1Ke.DSH.5`）。Windows 因此把新弹窗叠在仍显示的旧弹窗上方，而不是顶掉旧弹窗；5 个身份都占用后再来一条会复用其中一个身份，可能顶掉该身份较旧的横幅。注册这些身份会写入当前用户的注册表项，检测到 DSH Desktop 时还会创建当前用户的开始菜单快捷方式，具体清单见卸载一节。自定义音效保存在 `%LOCALAPPDATA%\KeS1Ke\reminder-dsh\`，不在 Windows 系统音效目录中。
 - **AI 任务总结**使用会话当前模型，对最后一轮的最终文字回复生成约 3 行的中文总结，因此最终回复会发送给该模型服务商，并可能产生额外模型用量。总结失败或超时（默认 15 秒，可在高级设置中设为 1–60 秒）时，通知改用带提示的最终回复摘录兜底，不再继续等待。关闭总结后跳过这次模型调用。
-- **快速回复**把消息送回发出该通知的会话。每条完成通知可回复一次，入口保留 24 小时，要求原会话及后端仍可用。
+- **快速回复**把消息送回发出该通知的会话。每条完成通知可回复一次，入口最长保留 24 小时，使用时原会话及后端须仍可用。交互路由上限为 256 条，超限时会按整条通知淘汰最久未使用的入口。
 - **人工审批**在通知正文中显示申请工具和原因。「允许」仅授予本次请求一次，「拒绝」驳回本次请求。通知按钮与会话内审批卡片处理的是同一个待决请求。
 - **锁屏隐私提示。** 通知文字就是普通的 Windows 通知内容：会话标题、AI 总结或摘录，以及审批的工具名和原因（其中可能包含文件路径或命令细节），都可能出现在横幅、通知中心和锁屏上，取决于你的 Windows 通知设置。如有顾虑，请在 **Windows 设置 → 系统 → 通知** 中隐藏锁屏通知内容或关闭该应用的通知，并考虑关闭任务总结。
 - **任务栏角标**在目标窗口位于后台时累加未查看完成数。切回目标窗口后清零，超过 99 显示 `99+`。使用 Web 版时，请让 DSH 标签页保持为该浏览器窗口的当前标签页。
@@ -82,14 +88,7 @@ dsh plugin --profile desktop add @kesike/reminder-dsh
 
 ## 多后端 / 多 profile
 
-请只在**一个**后端/profile 中为同一 Windows 用户启用本插件——例如只在 Desktop profile 或只在一个 Web profile 中启用，不要同时启用。如果同一 Windows 用户下多个已启用的实例同时运行：
-
-- 相同或并行的会话可能每个实例各发一条，造成重复通知；
-- 各实例共享 5 个通知身份、COM 激活器注册、注册表项和开始菜单快捷方式，横幅堆叠与通知中心分组是共享的，而非按实例隔离；
-- 任务栏角标会互相争抢：每个实例都对同一目标窗口设置和清零角标，最终显示的是最后写入的那个实例的计数；
-- 点击、回复和审批的路由会有歧义，因为 Windows 把激活事件交给某个已注册的激活器，未必是发送该通知的实例。
-
-作为缓解，激活路由现在带有实例标识，路由只会被创建它的实例处理；其他实例不会替自己没发出的通知回复、审批或打开会话。这能避免操作到错误的后端，但不能去重通知、不能隔离共享的通知身份与角标，也不能让旧版本或已停止实例留下的旧通知恢复可用——那些交互可能直接失败。残余风险仍然存在，因此如必须运行多个后端，请只在一个 profile 中启用通知和角标，在其他 profile 中关闭它们。
+推荐同一 Windows 用户只在一个后端启用提醒。插件按安装位置、工作目录及 DSH 环境派生实例标识，分别注册通知身份和 COM 激活器。相同环境可能得到相同标识，可为每个后端设置不同且稳定的 `REMINDER_DSH_INSTANCE_ID`。不同实例仍可能重复提醒、共用音效或争用同一窗口的角标。后端退出后旧通知的交互会失效。
 
 ## 配置文件与卸载
 
@@ -100,7 +99,7 @@ dsh plugin --profile desktop add @kesike/reminder-dsh
 卸载**不会**自动删除插件向 Windows 注册的当前用户项目。如果已没有其他 profile 或实例在使用本插件，可以手动删除：
 
 - **注册表：** `HKCU\Software\Classes\AppUserModelId\KeS1Ke.DSH[.2-.5]`，以及带 `.I<16位十六进制>` 后缀的按实例变体（例如 `KeS1Ke.DSH.2.I0123456789abcdef`）——JS 宿主总是派生按实例身份，运行时实际创建的是带后缀的项（显示名、图标、激活器和快捷方式目标等值）。
-- **开始菜单快捷方式：** 文件夹 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\DeepSeek Harness Notifications\`，每个实例最多 5 个快捷方式（`DeepSeek Harness (<8位十六进制>).lnk`、`DeepSeek Harness 2 (<8位十六进制>).lnk` 等）。仅在检测到 DSH Desktop 时创建。
+- **开始菜单快捷方式：** 仅在检测到 DSH Desktop 时创建。每个通知身份在 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\DeepSeek Harness Notifications\` 下使用独立子目录，快捷方式统一命名为 `DeepSeek Harness.lnk`，避免横幅显示实例编号或堆叠序号。
 
 helper 本身可以删除这些注册表项和快捷方式——`--cleanup --all` 会枚举全部按实例身份（推荐，因为派生的实例 ID 无法手工得知）；单独 `--cleanup` 只删旧版项，或 `REMINDER_DSH_INSTANCE_ID` 指定的实例（归一化方式与 JS 宿主一致）：
 - **helper 缓存：** `%LOCALAPPDATA%\kesike-reminder-dsh\`，其中 `bin\<版本>\` 下存放下载的 helper 二进制。
@@ -129,6 +128,6 @@ npm pack --dry-run
 
 设置页浏览器测试用 esbuild（仅该测试使用的 devDependency，不是运行时依赖）在内存中打包 React 和 `react-dom/client`，因为 React 19 不再提供 UMD 构建。
 
-CI 目前在 Ubuntu 和 Windows 上以 Node 24 运行 Node 测试，在 Windows runner 上编译并测试 Rust helper，并对两个 npm 包做 dry-run 打包。更严格的发布检查（`.github/scripts/check-release-packages.mjs`：主包、helper 子包、Cargo crate 与 lockfile 版本精确一致，主包 tarball 不含 `bin/`，helper 子包 tarball 仅含二进制与文档/许可证）与 Node 26 矩阵已准备好，但尚未接入 workflow。发布时请保持主包、helper 子包与原生 crate 版本一致，以该版本发布两个 npm 包，并把 `dsh-reminder-helper-win32-x64.exe` 及其 `.sha256` 校验文件附到对应的 `v<版本>` GitHub Release 上，因为 `postinstall` 兜底下载的正是这两个资产。`publishConfig` 已指向 `https://registry.npmjs.org/`。
+CI 在 Ubuntu 和 Windows 上运行 Node 24、26 测试，Linux 运行设置页测试，Windows 测试并构建 Rust 程序。打包检查见 [.github/workflows/test.yml](.github/workflows/test.yml)。发布前先发布同版本 helper 子包，再恢复主包的精确可选依赖并更新锁文件。标签检查会拒绝缺少依赖的版本。GitHub Release 还需附带匹配的 `dsh-reminder-helper-win32-x64.exe` 和 `.sha256` 校验文件。
 
 插件代码采用 [MIT](https://github.com/KeS1Ke/reminder-dsh/blob/main/LICENSE) 许可证，图标来源及许可见 [资源说明](https://github.com/KeS1Ke/reminder-dsh/blob/main/assets/README.md)。

@@ -10,7 +10,7 @@ import { readBodyLimited } from '../../native-helper.js'
 const defaultSound = fileURLToPath(new URL('../../../assets/ding.wav', import.meta.url))
 
 export const Config = Schema.object({
-  enabled: Schema.boolean().default(true).description('启用 Windows 完成和审批通知').volatile(),
+  enabled: Schema.boolean().default(true).description('启用 Windows 完成、提问和审批通知').volatile(),
   durationSeconds: Schema.number().min(1).max(300).step(1).default(10)
     .description('连续提交系统通知的最短间隔（秒）').volatile(),
   showSummary: Schema.boolean().default(true)
@@ -109,40 +109,58 @@ function attachRoutes(ctx, requests, logger) {
 export function createPopupModule(ctx, config, notifier) {
   const logger = ctx.logger('reminder-popup')
   notifier ??= createWindowsToast(config, undefined, undefined, { logger })
-  let approvals = new AbortController()
+  let interactions = new AbortController()
+  let summaries = new AbortController()
   const opens = createSessionOpenRequests()
   const openOf = options => options.sessionId
     ? () => opens.request(options.sessionId)
     : undefined
   const queue = createReminderQueue({
     enabled: config.enabled.get(), intervalSeconds: config.durationSeconds.get(),
-    prepare: async options => ({
-      title: options.sessionTitle || config.title,
-      message: config.showSummary.get()
-        ? await summarizeCompletion(ctx.llm, config, options, error => {
+    prepare: async options => {
+      const title = options.sessionTitle || config.title
+      if (!config.showSummary.get()) return { title, message: '' }
+      const generation = summaries.signal
+      const signal = AbortSignal.any([generation, options.signal])
+      try {
+        const message = await summarizeCompletion(ctx.llm, config, { ...options, signal }, error => {
           logger.warn(`AI 任务总结失败：${error instanceof Error ? error.message : String(error)}`)
         })
-        : '',
+        return { title, message, generation }
+      } catch (error) {
+        if (!generation.aborted) throw error
+        return { title, message: '' }
+      }
+    },
+    show: ({ generation, ...options }) => notifier.notify({
+      ...options, message: generation?.aborted || !config.showSummary.get() ? '' : options.message,
+      summarySignal: generation, onOpen: openOf(options), ...currentSound(config),
     }),
-    show: options => notifier.notify({ ...options, onOpen: openOf(options), ...currentSound(config) }),
   })
   const disposeRoutes = attachRoutes(ctx, opens, logger)
   return {
     notify: options => queue.enqueue(options),
+    notifyQuestion(options) {
+      if (!config.enabled.get()) return
+      const signal = AbortSignal.any([options.signal, interactions.signal])
+      return notifier.notify({ ...options, signal, ...currentSound(config), onOpen: openOf(options) })
+    },
     notifyApproval(options) {
       if (!config.enabled.get()) return
-      const signal = AbortSignal.any([options.signal, approvals.signal])
+      const signal = AbortSignal.any([options.signal, interactions.signal])
       return notifier.notify({ ...options, signal, ...currentSound(config), onOpen: openOf(options), onDecision(outcome) {
         signal.throwIfAborted()
         return options.onDecision(outcome)
       } })
     },
     update() {
+      if (!config.showSummary.get()) summaries.abort()
+      else if (summaries.signal.aborted) summaries = new AbortController()
       queue.setEnabled(config.enabled.get())
       queue.setIntervalSeconds(config.durationSeconds.get())
-      if (!config.enabled.get()) approvals.abort()
-      else if (approvals.signal.aborted) approvals = new AbortController()
+      if (!config.enabled.get()) interactions.abort()
+      else if (interactions.signal.aborted) interactions = new AbortController()
     },
-    dispose() { disposeRoutes(); queue.dispose(); approvals.abort(); opens.dispose(); notifier.dispose() },
+    dispose() { disposeRoutes(); queue.dispose(); interactions.abort(); opens.dispose(); notifier.dispose() },
   }
 }

@@ -118,3 +118,69 @@ test('settings select taskbar only, popup only, both, or neither without remount
   assert.equal(mounts, 1)
   assert.equal(entry.fiber, fiber)
 })
+
+test('pending user questions open the owning session without answering or approving', async t => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const config = Config({})
+  const shown = []
+  ctx.provide('sessionTitle', { get: () => ({ title: '阅读项目' }) })
+  const popup = createPopupModule(ctx, config.popup, { notify: item => shown.push(item), dispose() {} })
+  startReminderRuntime(ctx, config, { popup })
+  const request = { agent: { session: { id: 'q1' } }, questions: [{ question: '选择哪项？' }, { question: '继续吗？' }] }
+  const ask = (data, answer) => ctx.waterfall('user-questions/request', data, () => answer)
+  const pending = Promise.withResolvers()
+  const result = ask(request, pending.promise)
+  await flush()
+  assert.equal(shown.length, 1)
+  const toast = shown[0]
+  assert.equal(toast.title, '阅读项目')
+  assert.match(toast.message, /待回答.*2.*选择哪项？/)
+  assert.equal(toast.sessionId, 'q1')
+  assert.equal(typeof toast.onOpen, 'function')
+  assert.equal(toast.onDecision, undefined)
+  assert.equal(toast.onReply, undefined)
+  assert.equal(toast.signal.aborted, false)
+  const answer = { answers: [] }
+  pending.resolve(answer)
+  assert.equal(await result, answer)
+  assert.equal(toast.signal.aborted, true)
+  await ask(request, answer)
+  const cancelled = Promise.withResolvers()
+  const controller = new AbortController()
+  const wait = ask({ ...request, signal: controller.signal }, cancelled.promise)
+  controller.abort()
+  await flush()
+  cancelled.resolve(answer)
+  await wait
+  assert.equal(shown.length, 1)
+})
+
+test('disabling summaries hides prepared text and cancels active calls without losing titles', async t => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  await ctx.plugin(Loader)
+  let popup, pending
+  const shown = []
+  ctx.provide('llm', { prepareCall: async ({ model }, signal) => {
+    if (model === 'slow') {
+      pending = signal
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+    }
+    return { async *stream() { yield { type: 'text-delta', text: 'summary' }; yield { type: 'finish', reason: { kind: 'stop' } } } }
+  } })
+  ctx.loader.builtins.reminder = { Config, apply(owner, config) {
+    popup = createPopupModule(owner, config.popup, { notify: o => shown.push([o.title, o.message]), dispose() {} })
+    startReminderRuntime(owner, config, { popup })
+  } }
+  const entry = ctx.loader.resolve(await ctx.loader.create({ name: 'cordis:reminder', config: { popup: { durationSeconds: 1 } } }))
+  await entry.fiber.await()
+  const send = model => popup.notify({ sessionTitle: model, completedText: 'test', route: { provider: 'test', model } })
+  await send('first')
+  const jobs = [send('ready'), send('slow')]
+  await flush()
+  await entry.update({ config: { popup: { durationSeconds: 1, showSummary: false } } })
+  assert.equal(pending.aborted, true)
+  await Promise.all(jobs)
+  assert.deepEqual(shown, [['first', 'summary'], ['ready', ''], ['slow', '']])
+})

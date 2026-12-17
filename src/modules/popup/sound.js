@@ -7,6 +7,9 @@ const maxSoundSeconds = 5
 export const maxSoundBytes = 2 * 1024 * 1024
 const fileNames = ['notification-sound.wav', 'notification-sound.mp3']
 
+// Only the two current user sound files need cached validation.
+const validated = new Map()
+
 /** Per-user plugin data. This is not a Windows system sound folder. */
 export function soundDirectory() {
   return join(process.env.LOCALAPPDATA || homedir(), 'KeS1Ke', 'reminder-dsh')
@@ -24,17 +27,23 @@ export function customSoundPath(dir = soundDirectory()) {
   for (const name of fileNames) {
     const file = join(dir, name)
     try {
-      const stat = statSync(file)
-      if (!stat.isFile() || stat.size === 0 || stat.size > maxSoundBytes) continue
-      const seconds = soundDurationSeconds(name, readFileSync(file))
-      if (!(seconds > 0) || seconds > maxSoundSeconds + 0.05) continue
-      if (!best || stat.mtimeMs > best.mtimeMs) best = { file, mtimeMs: stat.mtimeMs }
+      const stat = statSync(file, { bigint: true })
+      if (!stat.isFile() || stat.size === 0n || stat.size > maxSoundBytes) continue
+      const key = [file, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':')
+      let entry = validated.get(name)
+      if (entry?.key !== key) {
+        const seconds = soundDurationSeconds(name, readFileSync(file))
+        entry = { key, valid: seconds > 0 && seconds <= maxSoundSeconds + 0.05 }
+        validated.set(name, entry)
+      }
+      if (entry.valid && (!best || stat.mtimeNs > best.mtimeNs)) best = { file, mtimeNs: stat.mtimeNs }
     } catch { continue }
   }
   return best?.file
 }
 
 export function removeCustomSound(dir = soundDirectory()) {
+  validated.clear()
   for (const name of fileNames) {
     try { rmSync(join(dir, name), { force: true }) }
     catch (error) { rethrowBusy(error) }
@@ -150,6 +159,7 @@ export function saveCustomSound(name, bytes, dir = soundDirectory()) {
   try {
     writeFileSync(temporary, body, { flag: 'wx' })
     renameSync(temporary, target)
+    validated.clear()
   } catch (error) {
     try { rmSync(temporary, { force: true }) } catch {}
     rethrowBusy(error)

@@ -574,7 +574,7 @@ try {
   assert.deepEqual(await page.evaluate(() => window.fetchUrls.filter(url => url.includes('session-open'))), [
     'http://test.local/dsh/api/reminder-dsh/session-open',
     'http://test.local/dsh/api/reminder-dsh/session-open',
-    'http://test.local/dsh/api/reminder-dsh/session-open?ack=gone-session-click',
+    'http://test.local/dsh/api/reminder-dsh/session-open',
     'http://test.local/dsh/api/reminder-dsh/session-open?ack=current-click',
   ])
 

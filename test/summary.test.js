@@ -119,3 +119,10 @@ test('session disposal cancels summary without returning a stale notification', 
 test('output limits preserve Unicode characters', () => {
   assert.equal(excerpt('🐳🐳🐳🐳', 3), '🐳🐳…')
 })
+
+test('middle truncation counts Unicode scalars at both ends', async () => {
+  const { truncateMiddle } = await import('../src/modules/popup/summary.js')
+  const text = '🐳'.repeat(7000)
+  assert.equal(truncateMiddle(text, 6000), text)
+  assert.equal(truncateMiddle(text, 2, 3), '🐳🐳\n[中间内容已截断]\n🐳🐳🐳')
+})
