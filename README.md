@@ -134,4 +134,4 @@ The settings UI browser test bundles React and `react-dom/client` in memory with
 
 [CI](.github/workflows/test.yml) runs Node 24 and 26 on Ubuntu and Windows, browser tests on Linux, native tests and builds on Windows, and package checks. Before releasing, publish the matching helper subpackage, restore its exact optional dependency and refresh the lockfile. Tag checks reject a missing dependency. Attach the matching `dsh-reminder-helper-win32-x64.exe` and `.sha256` files to the GitHub Release.
 
-Source and icon licensing are available in the [repository](https://github.com/KeS1Ke/reminder-dsh). The plugin is distributed under [MIT](https://github.com/KeS1Ke/reminder-dsh/blob/main/LICENSE).
+Source and icon licensing are available in the [repository](https://github.com/KeS1Ke/reminder-dsh). The plugin is distributed under [MIT-NC](https://github.com/KeS1Ke/reminder-dsh/blob/main/LICENSE) (strict). Commercial use, including internal business use by for-profit organizations, requires prior written permission.
