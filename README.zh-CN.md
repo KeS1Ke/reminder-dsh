@@ -130,4 +130,4 @@ npm pack --dry-run
 
 CI 在 Ubuntu 和 Windows 上运行 Node 24、26 测试，Linux 运行设置页测试，Windows 测试并构建 Rust 程序。打包检查见 [.github/workflows/test.yml](.github/workflows/test.yml)。发布前先发布同版本 helper 子包，再恢复主包的精确可选依赖并更新锁文件。标签检查会拒绝缺少依赖的版本。GitHub Release 还需附带匹配的 `dsh-reminder-helper-win32-x64.exe` 和 `.sha256` 校验文件。
 
-插件代码采用 [MIT-NC](https://github.com/KeS1Ke/reminder-dsh/blob/main/LICENSE) 严格版。商用须事先取得书面许可，包括营利性组织的内部业务使用。图标来源及许可见 [资源说明](https://github.com/KeS1Ke/reminder-dsh/blob/main/assets/README.md)。
+插件代码采用 [MITNC-1.0](https://github.com/KeS1Ke/reminder-dsh/blob/main/LICENSE)（MIT + NO CLAUDE License，除 Anthropic, PBC 外按 MIT 宽松条款授权）。图标来源及许可见 [资源说明](https://github.com/KeS1Ke/reminder-dsh/blob/main/assets/README.md)。
