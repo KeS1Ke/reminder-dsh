@@ -1,8 +1,8 @@
 # reminder-dsh
 
-在 Windows 上接收 DeepSeek Harness（DSH）的完成提醒和审批请求。通知带有会话标题，可以直接回复原会话或处理当前审批。需要安静一点时，可以单独使用任务栏角标，查看还有多少完成提醒未读。
+[English](https://github.com/KeS1Ke/reminder-dsh/blob/main/README.md) | **简体中文** · [npm](https://www.npmjs.com/package/@kesike/reminder-dsh) · [Releases](https://github.com/KeS1Ke/reminder-dsh/releases)
 
-[English](https://github.com/KeS1Ke/reminder-dsh/blob/main/README.md) · [npm](https://www.npmjs.com/package/@kesike/reminder-dsh)
+在 Windows 上接收 DeepSeek Harness（DSH）的完成提醒、待回答问题和审批请求。通知带有会话标题，支持可选 AI 总结、直接回复原会话或处理当前审批；需要安静一点时，也可以单独使用任务栏角标，查看还有多少完成提醒未读。打开 **设置 → 通知** 即可配置。
 
 ## 0.2.8 更新内容
 

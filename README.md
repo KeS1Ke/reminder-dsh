@@ -1,10 +1,8 @@
 # reminder-dsh
 
-Native Windows reminders for DeepSeek Harness (DSH). Completion and approval toasts use the session title, and you can reply or handle an approval from the notification. An optional taskbar badge counts completions while the DSH window is in the background.
+**English** | [简体中文](https://github.com/KeS1Ke/reminder-dsh/blob/main/README.zh-CN.md) · [npm](https://www.npmjs.com/package/@kesike/reminder-dsh) · [Releases](https://github.com/KeS1Ke/reminder-dsh/releases)
 
-DeepSeek Harness 的 Windows 提醒插件。完成和审批通知以会话标题为标题，支持可选 AI 总结、通知内回复和审批，也可以在任务栏显示未查看的完成数。打开 **设置 → 通知** 即可配置。
-
-[简体中文安装与使用说明](https://github.com/KeS1Ke/reminder-dsh/blob/main/README.zh-CN.md) · [npm package](https://www.npmjs.com/package/@kesike/reminder-dsh)
+Native Windows reminders for DeepSeek Harness (DSH). Completion, question, and approval toasts use the session title, with optional AI summaries, quick replies, approval actions, and an optional taskbar badge while the DSH window is in the background. Open **Settings → Notifications** to configure.
 
 ## What's new in 0.2.8
 
@@ -24,7 +22,7 @@ DeepSeek Harness 的 Windows 提醒插件。完成和审批通知以会话标题
 - Toast activation routes (reply, approval decision, open-session) carry an instance identifier, so a click is only honoured by the backend instance that sent the toast. Running several enabled backends/profiles for the same Windows user is still not fully supported; see [Multiple backends or profiles](#multiple-backends-or-profiles).
 - Uninstall leftovers (per-user registry keys, Start menu shortcuts, cache and custom-sound folders) and how to remove them manually are documented under [Profile configuration and removal](#profile-configuration-and-removal).
 
-## Install or update / 安装或更新
+## Install or update
 
 Requirements are Windows 10 or 11 **x64** with an interactive desktop session, Node.js `^24.22.3 || >=26.13.1`, and DSH `>=0.2.2-rc.1 <0.4.0` (tested with DSH `0.3.0-rc.2`). No PowerShell 7 (`pwsh.exe`), Rust toolchain, or runtime C# compilation is required for a normal npm install. Both system notifications and the taskbar badge run on the machine hosting the DSH backend, so that backend must be the Windows machine; the browser or Desktop window you look at may be elsewhere only if the backend is on Windows.
 
@@ -33,8 +31,6 @@ dsh plugin --profile desktop add @kesike/reminder-dsh
 ```
 
 Restart DSH Desktop after installation or an update. For DSH Web, use the profile that runs your Windows backend, for example `dsh plugin --profile web add @kesike/reminder-dsh`, then restart that backend.
-
-桌面版执行上面的命令后重启 DSH。Web 版请把 `desktop` 换成实际运行 Windows 后端的 profile，然后重启该后端。
 
 ### How the native helper is obtained
 
