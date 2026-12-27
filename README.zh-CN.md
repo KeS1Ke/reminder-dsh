@@ -4,6 +4,10 @@
 
 [English](https://github.com/KeS1Ke/reminder-dsh/blob/main/README.md) · [npm](https://www.npmjs.com/package/@kesike/reminder-dsh)
 
+## 0.2.8 更新内容
+
+- 主包、`@kesike/reminder-dsh-win32-x64` 子包与原生 helper 版本号统一升至 `0.2.8`，使 npm 发布包与仓库最新的 `MITNC-1.0` 许可证保持一致。
+
 ## 0.2.7 更新内容
 
 - 修复 DSH 提问时缺少 Windows 通知的问题。启用系统通知后，待回答请求会立即显示首个问题的摘要和问题总数（多题时）。点击通知回到原会话作答，选项和提交操作保留在 DSH 内。问题文字可能出现在锁屏上。
@@ -32,8 +36,8 @@ dsh plugin --profile desktop add @kesike/reminder-dsh
 
 通知和角标由一个小型 Rust 原生辅助程序 `dsh-reminder-helper.exe` 显示（仅 Windows x64）。插件按以下顺序查找它：
 
-1. **`DSH_REMINDER_HELPER_PATH`** 指向的可信构建优先。0.2.7 检查程序版本和已有的 SHA-256 校验文件，指定程序无效时直接报错。未指定时，源码工作区优先检查 `native/target/release/dsh-reminder-helper.exe`，其他候选项会跳过版本不匹配的程序。
-2. **`@kesike/reminder-dsh-win32-x64` 可选子包**：已在 `optionalDependencies` 中以相同版本（`0.2.7`）声明，且声明了 `os: ["win32"]` 和 `cpu: ["x64"]`，npm 只在 Windows x64 上自动安装、其他平台自动跳过。
+1. **`DSH_REMINDER_HELPER_PATH`** 指向的可信构建优先。插件会检查程序版本和已有的 SHA-256 校验文件，指定程序无效时直接报错。未指定时，源码工作区优先检查 `native/target/release/dsh-reminder-helper.exe`，其他候选项会跳过版本不匹配的程序。
+2. **`@kesike/reminder-dsh-win32-x64` 可选子包**：已在 `optionalDependencies` 中以相同版本（`0.2.8`）声明，且声明了 `os: ["win32"]` 和 `cpu: ["x64"]`，npm 只在 Windows x64 上自动安装、其他平台自动跳过。
 3. **`postinstall` 下载**：安装时找不到 helper 时，`postinstall` 脚本会从 `KeS1Ke/reminder-dsh` 的 `v<包版本>` GitHub Release 下载 `dsh-reminder-helper-win32-x64.exe` 及其 `dsh-reminder-helper-win32-x64.exe.sha256` 校验文件，校验 SHA-256 通过后才写入包内的 `bin/` 目录。如果安装时下载失败（例如离线），安装仍会成功并给出警告，首次发送提醒时会重试下载；若届时包目录不可写，校验通过的二进制会改存到缓存目录 `%LOCALAPPDATA%\kesike-reminder-dsh\bin\<版本>\`。
 
 **关闭自动下载。** 在安装命令的环境中设置 `REMINDER_DSH_SKIP_HELPER_DOWNLOAD=1` 即可禁用自动下载 helper：

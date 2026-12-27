@@ -6,6 +6,10 @@ DeepSeek Harness 的 Windows 提醒插件。完成和审批通知以会话标题
 
 [简体中文安装与使用说明](https://github.com/KeS1Ke/reminder-dsh/blob/main/README.zh-CN.md) · [npm package](https://www.npmjs.com/package/@kesike/reminder-dsh)
 
+## What's new in 0.2.8
+
+- Aligned `@kesike/reminder-dsh`, `@kesike/reminder-dsh-win32-x64`, and the native helper at version `0.2.8` so the published npm packages match the repository's `MITNC-1.0` license update.
+
 ## What's new in 0.2.7
 
 - Pending DSH questions now trigger an immediate Windows notification with the first question and a count for batches. Click to answer in the original session. Question text may appear on the lock screen.
@@ -36,8 +40,8 @@ Restart DSH Desktop after installation or an update. For DSH Web, use the profil
 
 Notifications and the badge are shown by a small native Rust helper, `dsh-reminder-helper.exe` (Windows x64 only). It reaches your machine through one of these routes, in the order the plugin looks for it:
 
-1. **`DSH_REMINDER_HELPER_PATH`** selects a trusted build. Version 0.2.7 verifies the version and any adjacent SHA-256 file and rejects an invalid override. Without one, a source checkout prioritizes `native/target/release/dsh-reminder-helper.exe`. Mismatched versions are skipped.
-2. **The `@kesike/reminder-dsh-win32-x64` optional subpackage** — declared under `optionalDependencies` at the same version (`0.2.7`) with `os: ["win32"]` and `cpu: ["x64"]`, so npm installs it automatically only on Windows x64 and skips it on other platforms.
+1. **`DSH_REMINDER_HELPER_PATH`** selects a trusted build. The plugin verifies the helper version and any adjacent SHA-256 file and rejects an invalid override. Without one, a source checkout prioritizes `native/target/release/dsh-reminder-helper.exe`. Mismatched versions are skipped.
+2. **The `@kesike/reminder-dsh-win32-x64` optional subpackage** — declared under `optionalDependencies` at the same version (`0.2.8`) with `os: ["win32"]` and `cpu: ["x64"]`, so npm installs it automatically only on Windows x64 and skips it on other platforms.
 3. **A download by `postinstall`** — if no helper is found at install time, the `postinstall` script downloads `dsh-reminder-helper-win32-x64.exe` and its `dsh-reminder-helper-win32-x64.exe.sha256` checksum file from the GitHub Release tagged `v<package version>` of `KeS1Ke/reminder-dsh`, verifies the SHA-256 digest, and only then writes the binary into the package's `bin/` folder. If the download fails at install time (for example, you are offline), installation still succeeds with a warning and the download is retried when the first reminder is sent; if the package folder is not writable at that point, the verified binary is cached under `%LOCALAPPDATA%\kesike-reminder-dsh\bin\<version>\` instead.
 
 **Opting out of the download.** Set `REMINDER_DSH_SKIP_HELPER_DOWNLOAD=1` in the environment of the install command to disable the automatic helper download:
