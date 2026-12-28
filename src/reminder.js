@@ -1,5 +1,5 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm/message'
-import { truncateMiddle, truncateText } from './modules/popup/summary.js'
+import { compactText, truncateMiddle, truncateText } from './modules/popup/summary.js'
 
 const maxCompletedTextChars = 24_000
 
@@ -16,7 +16,9 @@ function boundCompletedText(text) {
 export function sessionTitleOf(ctx, session) {
   try {
     const title = ctx.reflect.get('sessionTitle')?.get(session)?.title
-    return typeof title === 'string' && title.trim() !== '' ? truncateText(title, 200) : undefined
+    if (typeof title !== 'string') return undefined
+    const compact = compactText(title)
+    return compact ? truncateText(compact, 200) : undefined
   } catch { return undefined }
 }
 

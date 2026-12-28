@@ -1,7 +1,9 @@
 use std::fmt::Write;
 
 use crate::instance::{is_base_app_id, is_known_app_id_for, InstanceIdentity};
-use crate::protocol::{truncate_chars, MAX_LABEL_CHARS, MAX_MESSAGE_CHARS, MAX_TITLE_CHARS};
+use crate::protocol::{
+    normalize_title, truncate_chars, MAX_LABEL_CHARS, MAX_MESSAGE_CHARS, MAX_TITLE_CHARS,
+};
 
 /// Validate a JS-supplied app id: a base id, or (when an instance is set)
 /// this instance's already-derived effective id.
@@ -178,10 +180,11 @@ pub fn build_toast_xml(spec: &ToastXmlSpec<'_>) -> String {
         xml.push_str(r#" activationType="protocol" launch="dsh://open""#);
     }
     xml.push_str(r#"><visual><binding template="ToastGeneric">"#);
+    let normalized_title = normalize_title(spec.title);
     let _ = write!(
         xml,
-        r#"<text hint-maxLines="1">{}</text>"#,
-        escape_xml_text(&truncate_chars(spec.title, MAX_TITLE_CHARS))
+        r#"<text hint-maxLines="2">{}</text>"#,
+        escape_xml_text(&truncate_chars(&normalized_title, MAX_TITLE_CHARS))
     );
     if !spec.message.is_empty() {
         let _ = write!(
@@ -274,7 +277,7 @@ mod tests {
             has_sound: false,
         });
         assert!(xml.contains(r#"<binding template="ToastGeneric">"#));
-        assert!(xml.contains(r#"<text hint-maxLines="1">中文 " $() ` 标题</text>"#));
+        assert!(xml.contains(r#"<text hint-maxLines="2">中文 " $() ` 标题</text>"#));
         assert!(xml.contains(
             "<text hint-maxLines=\"3\">任务完成 &amp; &lt;已就绪&gt; 🐋\n'hello'</text>"
         ));
@@ -303,7 +306,7 @@ mod tests {
             has_sound: true,
         });
         assert!(xml.contains(r#"<toast activationType="protocol" launch="dsh://open">"#));
-        assert!(xml.contains(r#"<text hint-maxLines="1">会话标题 &amp; &lt;测试&gt;</text>"#));
+        assert!(xml.contains(r#"<text hint-maxLines="2">会话标题 &amp; &lt;测试&gt;</text>"#));
         assert_eq!(xml.matches("<text ").count(), 1);
         assert!(!xml.contains("<image "));
         assert!(xml.contains(r#"<audio silent="true"/>"#));
@@ -406,6 +409,39 @@ mod tests {
         );
         assert_eq!(strip_extended_prefix(r"\\?\C:\icon.png"), r"C:\icon.png");
         assert_eq!(strip_extended_prefix(r"C:\icon.png"), r"C:\icon.png");
+    }
+
+    #[test]
+    fn allows_two_line_titles_and_collapses_title_newlines() {
+        let long_title = "阅读项目并生成ESP32-S3交互式速览包含标签翻页六格菜单演示";
+        let xml = build_toast_xml(&ToastXmlSpec {
+            title: long_title,
+            message: "正文",
+            open: None,
+            desktop_present: true,
+            icon_path: r"C:\repo\assets\deepseek-harness.png",
+            reply: None,
+            reply_placeholder: None,
+            reply_label: None,
+            approval: &[],
+            has_sound: false,
+        });
+        assert!(xml.contains(&format!(r#"<text hint-maxLines="2">{long_title}</text>"#)));
+
+        let multiline_xml = build_toast_xml(&ToastXmlSpec {
+            title: "  阅读项目  \r\n\t  ESP32-S3交互式速览\r模块开关\n  ",
+            message: "",
+            open: None,
+            desktop_present: true,
+            icon_path: r"C:\repo\assets\deepseek-harness.png",
+            reply: None,
+            reply_placeholder: None,
+            reply_label: None,
+            approval: &[],
+            has_sound: false,
+        });
+        assert!(multiline_xml
+            .contains(r#"<text hint-maxLines="2">阅读项目 ESP32-S3交互式速览 模块开关</text>"#));
     }
 
     #[test]

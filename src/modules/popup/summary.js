@@ -32,13 +32,13 @@ export function truncateMiddle(text, headChars, tailChars = headChars) {
 }
 
 /** Collapse line breaks so the character budget also bounds the rendered line count. */
-function compact(text) {
-  return sanitizeText(text).replace(/\s*\n\s*/g, ' ').trim()
+export function compactText(text) {
+  return sanitizeText(text).replace(/\s*[\r\n]+\s*/g, ' ').trim()
 }
 
 /** Keep a finished summary inside the toast's three-line budget, without an ellipsis. */
 function fitSummary(text, limit) {
-  const characters = Array.from(compact(text).replace(/…|\.{3,}/g, ''))
+  const characters = Array.from(compactText(text).replace(/…|\.{3,}/g, ''))
   if (characters.length <= limit) return characters.join('').trim()
   const within = characters.slice(0, limit).join('')
   const end = Math.max(...['。', '！', '？', '；'].map(mark => within.lastIndexOf(mark)))
@@ -133,7 +133,7 @@ export async function summarizeCompletion(llm, config, { completedText, route, s
     signal.throwIfAborted()
     reportError(error)
     // Keep the labeled fallback inside the same three-line budget as a normal summary.
-    return 'AI 总结暂不可用。上一轮最终回复摘录：\n' + excerpt(compact(completedText), Math.max(20, summaryChars - 20))
+    return 'AI 总结暂不可用。上一轮最终回复摘录：\n' + excerpt(compactText(completedText), Math.max(20, summaryChars - 20))
   } finally {
     clearTimeout(timer)
     signal.removeEventListener('abort', onAbort)

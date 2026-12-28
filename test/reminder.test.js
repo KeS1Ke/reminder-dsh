@@ -132,6 +132,20 @@ test('completion options carry the session title text from the title snapshot', 
   assert.equal(popup.sessionTitle, '修复登录流程')
 })
 
+test('session titles collapse line breaks and keep long continuous titles intact', t => {
+  const titles = []
+  const h = harness(t, options => { titles.push(options.sessionTitle) })
+  let current = '  阅读项目\r\nESP32-S3交互式速览\n模块开关与测验  '
+  h.ctx.provide('sessionTitle', { get: () => ({ title: current }) })
+  h.status('running'); h.end(); h.status('idle')
+  current = '阅读项目并生成ESP32-S3交互式速览包含标签翻页六格菜单演示'
+  h.status('running'); h.end(); h.status('idle')
+  assert.deepEqual(titles, [
+    '阅读项目 ESP32-S3交互式速览 模块开关与测验',
+    '阅读项目并生成ESP32-S3交互式速览包含标签翻页六格菜单演示',
+  ])
+})
+
 test('a title snapshot without text yields no session title', t => {
   let popup
   const h = harness(t, options => { popup = options })

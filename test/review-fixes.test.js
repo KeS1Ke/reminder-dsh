@@ -228,10 +228,15 @@ test('toast title and body are length-capped without lone surrogates', async () 
     title: '🐳'.repeat(300),
     message: '正文\uD800' + 'x'.repeat(2000) + '\uDC00',
   })
+  await notifier.notify({
+    title: '  第一行\r\n第二行\n第三行  ',
+    message: '正文',
+  })
   const payload = fake.hosts[0].payloads[0]
   assert.equal(Array.from(payload.title).length, 200)
   assert.ok(Array.from(payload.message).length <= 1000)
   assert.equal(/[\uD800-\uDFFF]/.test(payload.message.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '')), false)
+  assert.equal(fake.hosts[0].payloads[1].title, '第一行 第二行 第三行')
   notifier.dispose()
 
   assert.equal(excerpt('a\uD800b🐳🐳', 10), 'ab🐳🐳')

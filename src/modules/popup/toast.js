@@ -5,7 +5,7 @@ import {
 } from '../native-process.js'
 import { getPackageVersion } from '../../native-helper.js'
 import { createToastReplies } from './reply.js'
-import { truncateText } from './summary.js'
+import { compactText, truncateText } from './summary.js'
 
 const assetsDir = fileURLToPath(new URL('../../../assets', import.meta.url))
 // Windows shows one banner per notification identity. The next identity stacks a new banner above the previous one.
@@ -255,7 +255,7 @@ export function createWindowsToast(config, launchHost = spawn, helper, options =
       signal = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal
       if (signal.aborted) return
       const payload = {
-        title: truncateText(title ?? '', maxTitleChars),
+        title: truncateText(compactText(title ?? ''), maxTitleChars),
         message: truncateText(message ?? '', maxMessageChars),
       }
       let sent = false

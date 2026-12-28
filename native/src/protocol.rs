@@ -17,6 +17,42 @@ pub const MAX_ARGUMENT_CHARS: usize = 512;
 pub const MAX_PATH_CHARS: usize = 1024;
 pub const MAX_APPROVAL_BUTTONS: usize = 4;
 
+/// Collapse line breaks (and surrounding whitespace) into single spaces and
+/// trim edges so manual newlines cannot consume the toast title's line budget.
+pub fn normalize_title(input: &str) -> String {
+    let trimmed = input.trim();
+    if !trimmed.contains(['\r', '\n']) {
+        return trimmed.to_string();
+    }
+    let mut out = String::with_capacity(trimmed.len());
+    let mut chars = trimmed.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch.is_whitespace() {
+            let mut ws = String::new();
+            ws.push(ch);
+            let mut has_newline = matches!(ch, '\r' | '\n');
+            while let Some(&next) = chars.peek() {
+                if !next.is_whitespace() {
+                    break;
+                }
+                if matches!(next, '\r' | '\n') {
+                    has_newline = true;
+                }
+                ws.push(next);
+                chars.next();
+            }
+            if has_newline {
+                out.push(' ');
+            } else {
+                out.push_str(&ws);
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Truncate to at most `max_chars` Unicode scalar values, appending an
 /// ellipsis (counted in the budget) when anything was cut.
 pub fn truncate_chars(input: &str, max_chars: usize) -> String {
@@ -113,7 +149,7 @@ impl ShowToastPayload {
     /// truncated (that would silently corrupt routing); oversized arguments
     /// are rejected by `validate_limits` instead.
     pub fn sanitize(&mut self) {
-        self.title = truncate_chars(&self.title, MAX_TITLE_CHARS);
+        self.title = truncate_chars(&normalize_title(&self.title), MAX_TITLE_CHARS);
         self.message = truncate_chars(&self.message, MAX_MESSAGE_CHARS);
         if let Some(v) = &mut self.reply_placeholder {
             *v = truncate_chars(v, MAX_LABEL_CHARS);
@@ -378,6 +414,18 @@ mod tests {
         );
         assert_eq!(truncate_chars("abc", 0), "");
         assert_eq!(truncate_chars("", 3), "");
+    }
+
+    #[test]
+    fn normalizes_multiline_titles_during_sanitize() {
+        let mut payload = ShowToastPayload {
+            title: "  阅读项目  \r\n\t  ESP32-S3交互式速览\n模块开关  ".to_string(),
+            message: "第一行\n第二行".to_string(),
+            ..Default::default()
+        };
+        payload.sanitize();
+        assert_eq!(payload.title, "阅读项目 ESP32-S3交互式速览 模块开关");
+        assert_eq!(payload.message, "第一行\n第二行");
     }
 
     #[test]

@@ -136,7 +136,7 @@ test('Windows builds a full-width toast and links the native Send button to the 
   })
   assert.equal(result.status, 0, result.error?.message ?? result.stderr)
   assert.match(result.stdout, /<binding template="ToastGeneric">/)
-  assert.ok(result.stdout.includes(`<text hint-maxLines="1">${config.title}</text>`))
+  assert.ok(result.stdout.includes(`<text hint-maxLines="2">${config.title}</text>`))
   assert.ok(result.stdout.includes('<text hint-maxLines="3">任务完成 &amp; &lt;已就绪&gt; 🐋'))
   if (result.stdout.includes('launch="dsh://open"')) assert.doesNotMatch(result.stdout, /<image\b/)
   else assert.match(result.stdout, /<image placement="appLogoOverride" src="file:\/\/\/[^" ]*\/deepseek-harness\.png"/)
@@ -151,9 +151,26 @@ test('Windows shows only the session title when the summary is hidden', { skip: 
     input: JSON.stringify({ title: '会话标题 & <测试>', message: '' }) + '\n', encoding: 'utf8', timeout: 15_000, windowsHide: true,
   })
   assert.equal(result.status, 0, result.error?.message ?? result.stderr)
-  assert.ok(result.stdout.includes('<text hint-maxLines="1">会话标题 &amp; &lt;测试&gt;</text>'))
+  assert.ok(result.stdout.includes('<text hint-maxLines="2">会话标题 &amp; &lt;测试&gt;</text>'))
   assert.equal((result.stdout.match(/<text\b/g) ?? []).length, 1)
   assert.doesNotMatch(result.stdout, /<audio\b/)
+})
+
+test('Windows allows long session titles to wrap up to two lines and collapses title newlines', { skip: process.platform !== 'win32' }, () => {
+  const helper = resolveHelperBinary()
+  assert.ok(helper)
+  const longTitle = '阅读项目并生成ESP32-S3交互式速览包含标签翻页六格菜单演示'
+  const longResult = spawnSync(helper, ['--validate-toast', '--assets-dir', assetsDir], {
+    input: JSON.stringify({ title: longTitle, message: '正文' }) + '\n', encoding: 'utf8', timeout: 15_000, windowsHide: true,
+  })
+  assert.equal(longResult.status, 0, longResult.error?.message ?? longResult.stderr)
+  assert.ok(longResult.stdout.includes(`<text hint-maxLines="2">${longTitle}</text>`))
+
+  const multilineResult = spawnSync(helper, ['--validate-toast', '--assets-dir', assetsDir], {
+    input: JSON.stringify({ title: '  阅读项目\r\nESP32-S3交互式速览\n模块开关  ', message: '' }) + '\n', encoding: 'utf8', timeout: 15_000, windowsHide: true,
+  })
+  assert.equal(multilineResult.status, 0, multilineResult.error?.message ?? multilineResult.stderr)
+  assert.ok(multilineResult.stdout.includes('<text hint-maxLines="2">阅读项目 ESP32-S3交互式速览 模块开关</text>'))
 })
 
 test('a plugin sound silences the Windows toast sound without putting the file in the toast', { skip: process.platform !== 'win32' }, () => {
