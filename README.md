@@ -6,6 +6,10 @@ Native Windows reminders for DeepSeek Harness (DSH). Completion, question, and a
 
 With Windows notifications enabled, the plugin can turn a DSH fallback title into a notification-only title using the session model. This is independent of completion summaries. It sends up to 300 characters from the first prompt’s opening line once per live session and may incur a model charge. AI titles fit about 18 Chinese characters. Questions and approvals use a short preview immediately if generation is pending. The preview may appear on the lock screen. Manual titles are preserved.
 
+## What's new in 0.2.9
+
+- Windows notifications allow two title lines and collapse line breaks. Short AI titles keep the action and product name visible when DSH provides a truncated fallback.
+
 ## What's new in 0.2.8
 
 - Aligned `@kesike/reminder-dsh`, `@kesike/reminder-dsh-win32-x64`, and the native helper at version `0.2.8` so the published npm packages match the repository's `MITNC-1.0` license update.
@@ -39,7 +43,7 @@ Restart DSH Desktop after installation or an update. For DSH Web, use the profil
 Notifications and the badge are shown by a small native Rust helper, `dsh-reminder-helper.exe` (Windows x64 only). It reaches your machine through one of these routes, in the order the plugin looks for it:
 
 1. **`DSH_REMINDER_HELPER_PATH`** selects a trusted build. The plugin verifies the helper version and any adjacent SHA-256 file and rejects an invalid override. Without one, a source checkout prioritizes `native/target/release/dsh-reminder-helper.exe`. Mismatched versions are skipped.
-2. **The `@kesike/reminder-dsh-win32-x64` optional subpackage** — declared under `optionalDependencies` at the same version (`0.2.8`) with `os: ["win32"]` and `cpu: ["x64"]`, so npm installs it automatically only on Windows x64 and skips it on other platforms.
+2. **The `@kesike/reminder-dsh-win32-x64` optional subpackage** — declared under `optionalDependencies` at the same version (`0.2.9`) with `os: ["win32"]` and `cpu: ["x64"]`, so npm installs it automatically only on Windows x64 and skips it on other platforms.
 3. **A download by `postinstall`** — if no helper is found at install time, the `postinstall` script downloads `dsh-reminder-helper-win32-x64.exe` and its `dsh-reminder-helper-win32-x64.exe.sha256` checksum file from the GitHub Release tagged `v<package version>` of `KeS1Ke/reminder-dsh`, verifies the SHA-256 digest, and only then writes the binary into the package's `bin/` folder. If the download fails at install time (for example, you are offline), installation still succeeds with a warning and the download is retried when the first reminder is sent; if the package folder is not writable at that point, the verified binary is cached under `%LOCALAPPDATA%\kesike-reminder-dsh\bin\<version>\` instead.
 
 **Opting out of the download.** Set `REMINDER_DSH_SKIP_HELPER_DOWNLOAD=1` in the environment of the install command to disable the automatic helper download:
