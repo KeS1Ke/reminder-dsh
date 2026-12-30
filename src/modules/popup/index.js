@@ -118,18 +118,18 @@ export function createPopupModule(ctx, config, notifier) {
   const queue = createReminderQueue({
     enabled: config.enabled.get(), intervalSeconds: config.durationSeconds.get(),
     prepare: async options => {
-      const title = options.sessionTitle || config.title
-      if (!config.showSummary.get()) return { title, message: '' }
+      const resolveTitle = async () => await options.pendingTitle || options.sessionTitle || config.title
+      if (!config.showSummary.get()) return { title: await resolveTitle(), message: '' }
       const generation = summaries.signal
       const signal = AbortSignal.any([generation, options.signal])
       try {
         const message = await summarizeCompletion(ctx.llm, config, { ...options, signal }, error => {
           logger.warn(`AI 任务总结失败：${error instanceof Error ? error.message : String(error)}`)
         })
-        return { title, message, generation }
+        return { title: await resolveTitle(), message, generation }
       } catch (error) {
         if (!generation.aborted) throw error
-        return { title, message: '' }
+        return { title: await resolveTitle(), message: '' }
       }
     },
     show: ({ generation, ...options }) => notifier.notify({

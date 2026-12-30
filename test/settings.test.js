@@ -184,3 +184,98 @@ test('disabling summaries hides prepared text and cancels active calls without l
   await Promise.all(jobs)
   assert.deepEqual(shown, [['first', 'summary'], ['ready', ''], ['slow', '']])
 })
+
+test('a pending title never delays questions and one model call serves the live session', async t => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const gate = Promise.withResolvers()
+  const calls = [], notices = []
+  const title = '给kimicode里的OpenCode go订阅加上'
+  const snapshot = { title, source: { kind: 'fallback' }, messageSeqs: [11] }
+  ctx.provide('sessionTitle', {
+    get: () => snapshot,
+    titleInputOf: () => ({ first: { seq: 11, text: title + '请求头：Request is missing\nprivate' } }),
+  })
+  ctx.provide('llm', { prepareCall: async route => ({
+    config: route,
+    async *stream(options) {
+      calls.push(options)
+      await gate.promise
+      yield { type: 'text-delta', text: '为 OpenCode Go 添加请求头' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  }) })
+  const config = Config({})
+  const popup = createPopupModule(ctx, config.popup, { notify: item => notices.push(item), dispose() {} })
+  startReminderRuntime(ctx, config, { popup })
+  const agent = { session: { id: 'original', header: {} }, model: { current: () => ({ model: 'm', provider: 'p' }) } }
+  const running = () => ctx.emit('agent/status', { agent, status: 'running' })
+  const ask = async () => {
+    const pending = Promise.withResolvers()
+    const result = ctx.waterfall('user-questions/request', { agent, questions: [{ question: '继续？' }] }, () => pending.promise)
+    await flush()
+    pending.resolve({})
+    await result
+    return notices.at(-1).title
+  }
+  running()
+  assert.match(await ask(), /请求头/)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].purpose, 'reminder-dsh-title')
+  assert.equal(calls[0].model, 'm')
+  assert.doesNotMatch(calls[0].messages[0].content[0].text, /private/)
+  gate.resolve()
+  await flush()
+  running()
+  assert.equal(await ask(), '为 OpenCode Go 添加请求头')
+  assert.equal(calls.length, 1)
+  snapshot.source.kind = 'provider'
+  snapshot.title = '长'.repeat(25)
+  assert.equal(await ask(), '长'.repeat(17) + '…')
+  snapshot.source.kind = 'user'
+  assert.equal(await ask(), snapshot.title)
+})
+
+test('completion uses a bounded title even with summaries off and disabling notifications aborts title generation', async t => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const calls = [], shown = []
+  await ctx.plugin(Loader)
+  ctx.provide('sessionTitle', {
+    get: () => ({ title: '测试', source: { kind: 'fallback' }, messageSeqs: [1] }),
+    titleInputOf: () => ({ first: { seq: 1, text: '测试' + '字'.repeat(500) } }),
+  })
+  ctx.provide('llm', { prepareCall: async (_, signal) => ({
+    async *stream(options) {
+      calls.push({ signal, options })
+      if (calls.length === 2) await new Promise(resolve => signal.addEventListener('abort', resolve))
+      yield { type: 'text-delta', text: '标题：“' + '字'.repeat(30) + '”' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  }) })
+  ctx.loader.builtins.reminder = { Config, apply(owner, config) {
+    const popup = createPopupModule(owner, config.popup, { notify: item => shown.push(item), dispose() {} })
+    startReminderRuntime(owner, config, { popup })
+  } }
+  const entry = ctx.loader.resolve(await ctx.loader.create({ name: 'cordis:reminder', config: { popup: { showSummary: false } } }))
+  await entry.fiber.await()
+  const start = id => {
+    const agent = { session: { id, header: {} }, model: { current: () => ({ model: 'm', provider: 'p' }) } }
+    ctx.emit('agent/status', { agent, status: 'running' })
+    return agent
+  }
+  const agent = start('first')
+  ctx.emit('session/event', agent.session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  ctx.emit('agent/status', { agent, status: 'idle' })
+  await flush()
+  assert.equal(shown[0].title, '字'.repeat(17) + '…')
+  assert.equal(shown[0].message, '')
+  assert.equal(JSON.parse(calls[0].options.messages[0].content[0].text).firstPrompt.length, 300)
+  start('second')
+  await flush()
+  await entry.update({ config: { popup: { showSummary: false, enabled: false } } })
+  assert.equal(calls[1].signal.aborted, true)
+  start('disabled')
+  await flush()
+  assert.equal(calls.length, 2)
+})

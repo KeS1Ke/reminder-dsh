@@ -47,7 +47,7 @@ export function startReminderRuntime(ctx, config, modules) {
     catch (error) {
       if (!options.signal.aborted) logger.warn(`${name} 提醒失败：${error instanceof Error ? error.message : String(error)}`)
     }
-  })), error => logger.warn(`会话提醒失败：${error instanceof Error ? error.message : String(error)}`))
+  })), error => logger.warn(`会话提醒失败：${error instanceof Error ? error.message : String(error)}`), config.popup.enabled)
 }
 
 // Observe the waterfall without claiming an answer. Only DSH can submit the form.

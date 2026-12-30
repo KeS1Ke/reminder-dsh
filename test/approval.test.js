@@ -5,7 +5,7 @@ import { attachApprovalNotifications } from '../src/modules/popup/approval.js'
 
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
-function fixture(t, titleSnapshot = { title: '修复登录流程' }) {
+function fixture(t, titleSnapshot = { title: '修复登录流程' }, titleInputOf) {
   const ctx = new Context(), notifications = []
   t.after(() => ctx.fiber.dispose())
   const pendingRemoteEvents = new Map()
@@ -20,7 +20,7 @@ function fixture(t, titleSnapshot = { title: '修复登录流程' }) {
   let policy = 'ask', sequence = 0
   ctx.provide('approval', { effectivePolicy: () => policy })
   ctx.provide('typertGateway', gateway)
-  if (titleSnapshot) ctx.provide('sessionTitle', { get: () => titleSnapshot })
+  if (titleSnapshot) ctx.provide('sessionTitle', { get: () => titleSnapshot, titleInputOf })
   attachApprovalNotifications(ctx, options => notifications.push(options))
   ctx.on('approval/request', request => {
     const decision = Promise.withResolvers()
@@ -120,4 +120,36 @@ test('malformed approval payload inside setImmediate is contained and logged', a
   void ctx.waterfall('approval/request', { agent: { session: { id: 's2' } }, toolName: 'bash' }, () => 'unavailable')
   await flush()
   assert.ok(warnings.some(msg => String(msg.args[0]).includes('gateway corrupted')))
+})
+
+test('approval expands only the matching fallback title and bounds the preview', async t => {
+  const title = '给kimicode里的OpenCode go订阅加上'
+  const snapshot = { title, source: { kind: 'fallback' }, messageSeqs: [11] }
+  const full = title + '请求头'
+  const first = { seq: 11, text: full + '\nprivate second line' }
+  const h = fixture(t, snapshot, () => ({ first }))
+  h.ask()
+  await flush()
+  assert.equal(h.notifications[0].title, full)
+  first.text = full + '测试'.repeat(80)
+  h.ask()
+  await flush()
+  const preview = h.notifications[1].title
+  assert.ok(preview.startsWith(full) && preview.endsWith('…') && preview.length < 50)
+})
+
+test('approval preserves explicit titles and falls back safely on missing or stale input', async t => {
+  for (const [kind, input] of [
+    ['user', () => ({ first: { seq: 1, text: '标题补充' } })],
+    ['provider', () => ({ first: { seq: 1, text: '标题补充' } })],
+    ['fallback', () => ({ first: { seq: 2, text: '标题补充' } })],
+    ['fallback', () => ({ first: { seq: 1, text: '其他内容' } })],
+    ['fallback', () => { throw new Error('unavailable') }],
+    ['fallback', undefined],
+  ]) {
+    const h = fixture(t, { title: '标题', source: { kind }, messageSeqs: [1] }, input)
+    h.ask()
+    await flush()
+    assert.equal(h.notifications[0].title, '标题')
+  }
 })

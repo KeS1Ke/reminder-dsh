@@ -4,6 +4,8 @@
 
 Native Windows reminders for DeepSeek Harness (DSH). Completion, question, and approval toasts use the session title, with optional AI summaries, quick replies, approval actions, and an optional taskbar badge while the DSH window is in the background. Open **Settings → Notifications** to configure.
 
+With Windows notifications enabled, the plugin can turn a DSH fallback title into a notification-only title using the session model. This is independent of completion summaries. It sends up to 300 characters from the first prompt’s opening line once per live session and may incur a model charge. AI titles fit about 18 Chinese characters. Questions and approvals use a short preview immediately if generation is pending. The preview may appear on the lock screen. Manual titles are preserved.
+
 ## What's new in 0.2.8
 
 - Aligned `@kesike/reminder-dsh`, `@kesike/reminder-dsh-win32-x64`, and the native helper at version `0.2.8` so the published npm packages match the repository's `MITNC-1.0` license update.
