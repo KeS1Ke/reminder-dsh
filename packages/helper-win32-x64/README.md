@@ -1,6 +1,6 @@
 # @kesike/reminder-dsh-win32-x64
 
-**English** | [简体中文说明](https://github.com/KeS1Ke/reminder-dsh/blob/main/README.zh-CN.md)
+**English** | [Simplified Chinese guide](https://github.com/KeS1Ke/reminder-dsh/blob/main/README.zh-CN.md)
 
 Prebuilt Windows x64 (`x86_64-pc-windows-gnullvm`) native helper binary (`bin/dsh-reminder-helper.exe`) for [`@kesike/reminder-dsh`](https://www.npmjs.com/package/@kesike/reminder-dsh). The helper shows the Windows completion and approval toasts and the taskbar badge for the main plugin.
 

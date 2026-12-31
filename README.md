@@ -1,6 +1,6 @@
 # reminder-dsh
 
-**English** | [简体中文](https://github.com/KeS1Ke/reminder-dsh/blob/main/README.zh-CN.md) · [npm](https://www.npmjs.com/package/@kesike/reminder-dsh) · [Releases](https://github.com/KeS1Ke/reminder-dsh/releases)
+**English** | [Simplified Chinese](https://github.com/KeS1Ke/reminder-dsh/blob/main/README.zh-CN.md) · [npm](https://www.npmjs.com/package/@kesike/reminder-dsh) · [Releases](https://github.com/KeS1Ke/reminder-dsh/releases)
 
 Native Windows reminders for DeepSeek Harness (DSH). Completion, question, and approval toasts use the session title, with optional AI summaries, quick replies, approval actions, and an optional taskbar badge while the DSH window is in the background. Open **Settings → Notifications** to configure.
 
