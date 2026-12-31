@@ -218,11 +218,15 @@ test('a pending title never delays questions and one model call serves the live 
     await result
     return notices.at(-1).title
   }
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   running()
   assert.match(await ask(), /请求头/)
+  t.mock.timers.tick(6000)
+  assert.equal(calls[0].signal.aborted, false)
   assert.equal(calls.length, 1)
   assert.equal(calls[0].purpose, 'reminder-dsh-title')
   assert.equal(calls[0].model, 'm')
+  assert.equal(calls[0].maxTokens, 2048)
   assert.doesNotMatch(calls[0].messages[0].content[0].text, /private/)
   gate.resolve()
   await flush()

@@ -131,10 +131,14 @@ test('approval expands only the matching fallback title and bounds the preview',
   h.ask()
   await flush()
   assert.equal(h.notifications[0].title, full)
+  first.text = full + '，避免会话路由失败。'
+  h.ask()
+  await flush()
+  assert.equal(h.notifications.at(-1).title, first.text)
   first.text = full + '测试'.repeat(80)
   h.ask()
   await flush()
-  const preview = h.notifications[1].title
+  const preview = h.notifications.at(-1).title
   assert.ok(preview.startsWith(full) && preview.endsWith('…') && preview.length < 50)
 })
 
