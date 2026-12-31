@@ -6,6 +6,11 @@
 
 开启 Windows 通知后，若会话使用 DSH 备用标题，插件会调用当前模型生成仅用于通知的短标题。每个活跃会话最多调用一次，输入为首条提问第一行的前 300 个字符，可能产生少量费用。此功能独立于任务总结开关。AI 标题最多约 18 个汉字，手动命名保持原样。审批和提问不等待生成，必要时立即显示最多两行的原文预览，锁屏上也可能显示。
 
+## 0.2.10 更新内容
+
+- 较长的备用标题预览可自动换行，最多显示两行。提问和审批仍立即提醒。
+- AI 通知标题的生成预算提高到 2048 个 token，超时延长至 15 秒，显示长度仍限制在约 18 个汉字。
+
 ## 0.2.9 更新内容
 
 - Windows 通知标题支持两行显示，原有换行会合并为空格。DSH 备用标题被截短时，插件会尝试生成保留任务动作和产品名的 AI 短标题。
@@ -43,7 +48,7 @@ dsh plugin --profile desktop add @kesike/reminder-dsh
 通知和角标由一个小型 Rust 原生辅助程序 `dsh-reminder-helper.exe` 显示（仅 Windows x64）。插件按以下顺序查找它：
 
 1. **`DSH_REMINDER_HELPER_PATH`** 指向的可信构建优先。插件会检查程序版本和已有的 SHA-256 校验文件，指定程序无效时直接报错。未指定时，源码工作区优先检查 `native/target/release/dsh-reminder-helper.exe`，其他候选项会跳过版本不匹配的程序。
-2. **`@kesike/reminder-dsh-win32-x64` 可选子包**：已在 `optionalDependencies` 中以相同版本（`0.2.9`）声明，且声明了 `os: ["win32"]` 和 `cpu: ["x64"]`，npm 只在 Windows x64 上自动安装、其他平台自动跳过。
+2. **`@kesike/reminder-dsh-win32-x64` 可选子包**：已在 `optionalDependencies` 中以相同版本（`0.2.10`）声明，且声明了 `os: ["win32"]` 和 `cpu: ["x64"]`，npm 只在 Windows x64 上自动安装、其他平台自动跳过。
 3. **`postinstall` 下载**：安装时找不到 helper 时，`postinstall` 脚本会从 `KeS1Ke/reminder-dsh` 的 `v<包版本>` GitHub Release 下载 `dsh-reminder-helper-win32-x64.exe` 及其 `dsh-reminder-helper-win32-x64.exe.sha256` 校验文件，校验 SHA-256 通过后才写入包内的 `bin/` 目录。如果安装时下载失败（例如离线），安装仍会成功并给出警告，首次发送提醒时会重试下载；若届时包目录不可写，校验通过的二进制会改存到缓存目录 `%LOCALAPPDATA%\kesike-reminder-dsh\bin\<版本>\`。
 
 **关闭自动下载。** 在安装命令的环境中设置 `REMINDER_DSH_SKIP_HELPER_DOWNLOAD=1` 即可禁用自动下载 helper：
